@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set a DMX light to a static color through an Enttec Open DMX USB adapter."""
+"""Set a DMX light's color, strobe or sound mode through an Enttec Open DMX USB adapter."""
 
 import argparse
 import glob
@@ -10,9 +10,13 @@ import time
 # Channel numbers are relative to the light's start address (1 = first channel).
 COLOR_CHANNELS = {"red": 1, "green": 2, "blue": 3}
 
-# Channels held at a constant value whenever a color is set.
+# Channels held at a constant value unless an option changes them.
 # 4 = total brightness, 5 = effects (0 none, 1-10 sound control, 11-255 strobe)
 FIXED_CHANNELS = {4: 255, 5: 0}
+
+EFFECT_CHANNEL = 5
+SOUND_LEVEL = 5
+STROBE_LEVELS = (11, 255)  # slowest, fastest
 # ----------------------------------------------------------------------------
 
 PORT_PATTERN = "/dev/cu.usbserial-*"
@@ -56,6 +60,12 @@ def parse_brightness(text):
     return value
 
 
+def parse_speed(text):
+    if not (text.isdecimal() and 1 <= int(text) <= 100):
+        raise argparse.ArgumentTypeError("must be a whole number from 1 to 100")
+    return int(text)
+
+
 def parse_address(text):
     if not (text.isdecimal() and 1 <= int(text) <= DMX_CHANNELS):
         raise argparse.ArgumentTypeError(f"must be from 1 to {DMX_CHANNELS}")
@@ -90,6 +100,26 @@ def color_levels(rgb, brightness):
     levels = dict(FIXED_CHANNELS)
     for name, value in zip(("red", "green", "blue"), rgb):
         levels[COLOR_CHANNELS[name]] = round(value * brightness / 100)
+    return levels
+
+
+def strobe_level(speed):
+    """Convert a strobe speed of 1-100 to a level on the effect channel."""
+    slowest, fastest = STROBE_LEVELS
+    return slowest + round((speed - 1) * (fastest - slowest) / 99)
+
+
+def choose_levels(args):
+    """Return {channel: level} for the parsed command-line options."""
+    if args.raw is not None:
+        return args.raw
+    if args.sound:
+        return {**FIXED_CHANNELS, EFFECT_CHANNEL: SOUND_LEVEL}
+    color = COLORS["white"] if args.color is None else args.color
+    brightness = 100 if args.brightness is None else args.brightness
+    levels = color_levels(color, brightness)
+    if args.strobe is not None:
+        levels[EFFECT_CHANNEL] = strobe_level(args.strobe)
     return levels
 
 
@@ -133,12 +163,17 @@ def send(port, frame, seconds):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Set a DMX light to a static color.",
+        description="Set a DMX light's color, strobe or sound mode.",
         epilog=f"Color names: {', '.join(COLORS)}")
     parser.add_argument("color", nargs="?", type=parse_color, metavar="COLOR",
                         help="color name or hex value such as '#FF8800'")
     parser.add_argument("-b", "--brightness", type=parse_brightness,
                         metavar="PERCENT", help="0-100 (default: 100)")
+    parser.add_argument("--strobe", type=parse_speed, metavar="SPEED",
+                        help="flash COLOR (default: white) at speed 1-100")
+    parser.add_argument("--sound", action="store_true",
+                        help="let the light change color to music, using its "
+                             "built-in microphone")
     parser.add_argument("-a", "--address", type=parse_address, default=1,
                         help="light's DMX start address (default: 1)")
     parser.add_argument("-p", "--port",
@@ -147,23 +182,20 @@ def parse_args(argv=None):
     parser.add_argument("-t", "--time", type=parse_seconds, metavar="SECONDS",
                         help="stop after this long (default: run until Ctrl-C)")
     parser.add_argument("--raw", type=parse_raw, metavar="CH=LEVEL,...",
-                        help="set channels directly, for example 1=255,3=128")
+                        help="set channels directly, for example 1=255,4=255")
     args = parser.parse_args(argv)
 
-    if (args.color is None) == (args.raw is None):
-        parser.error("give either a COLOR or --raw")
-    if args.raw is not None and args.brightness is not None:
-        parser.error("--brightness only works with a COLOR")
+    uses_color = not (args.color is None and args.strobe is None)
+    if [uses_color, args.sound, args.raw is not None].count(True) != 1:
+        parser.error("give one of: COLOR and/or --strobe, --sound, --raw")
+    if args.brightness is not None and not uses_color:
+        parser.error("--brightness only works with a COLOR or --strobe")
     return args
 
 
 def main():
     args = parse_args()
-    if args.raw is not None:
-        levels = args.raw
-    else:
-        brightness = 100 if args.brightness is None else args.brightness
-        levels = color_levels(args.color, brightness)
+    levels = choose_levels(args)
 
     try:
         frame = build_frame(levels, args.address)
