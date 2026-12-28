@@ -1,0 +1,575 @@
+#!/usr/bin/env python3
+"""Experimental: color a DMX light by interpreting what kind of sound it hears.
+
+Silence is white. Sound adds brightness and color: the louder, the more of both.
+The hue comes from the tone of the sound, on a palette that depends on the scene:
+speaking, music or quiet. Nothing changes with time alone, so similar sound gives
+similar light.
+"""
+
+import argparse
+import collections
+import math
+import sys
+import time
+
+import flow
+import light
+import music
+import react
+
+# --- Palettes ---------------------------------------------------------------
+# Listed from low, dark tones to high, bright ones. Pure red, green or blue would
+# dim everything else, because all colors are matched to the weakest one.
+PALETTES = {
+    "speaking": ["FF7800", "FF4050", "FF3090", "8C28FF"],  # amber, rose, violet
+    "music": ["FF2800", "FF8C00", "B4FF00", "00FF50",      # the full spectrum
+              "00DCFF", "2850FF", "A028FF"],
+    "quiet": ["00DCA0", "00B4FF", "2850FF"],               # teal to blue
+}
+WHITE = "warm"               # color of silence
+MOST_COLOR = {"speaking": 1, "music": 1, "quiet": 0.5}     # 0 white, 1 full color
+
+# --- Tone: the pitches, in Hz, at the two ends of a palette -----------------
+VOICE_HZ = (80, 280)         # pitch of a voice, for speaking
+SOUND_HZ = (300, 2000)       # middle of all the sound, for music and quiet
+TONE_SECONDS = 0.7           # how gently the hue follows the tone
+BEAT_LEAN = 0.1              # how far a beat pushes the hue up in music
+BEAT_LEAN_SECONDS = 0.25     # how quickly that push fades
+
+# --- Amount of color --------------------------------------------------------
+COLOR_RISE_SECONDS = 0.4
+COLOR_EASE_SECONDS = 4       # easing off while the sound continues, but quieter
+PAUSE_SECONDS = 2            # color is held through pauses up to this long
+WHITEN_SECONDS = 2           # then fades; about 5 s until it is nearly white
+
+# --- Level: measured once, then held ----------------------------------------
+MEASURE_SECONDS = 8          # amount of sound to measure
+HEADROOM_DB = 3              # room left above normal peaks for emphasis
+STARTING_SENSITIVITY = 50    # used until the level has been measured
+
+# --- Background noise -------------------------------------------------------
+# Steady noise, such as a fan, is learned and then subtracted from the sound.
+QUIETEST_DB = -50            # anything below this counts as silence
+ABOVE_NOISE_DB = 8           # sound must rise this far above the noise to count
+STEADY_DB = 1.5              # loudness varying less than this may be noise
+SMOOTH_SPECTRUM = 0.8        # up to this it's noise; notes have sharper peaks
+NOISE_SECONDS = 2            # how long it must be steady
+PAUSE_NOISE_SECONDS = 0.5    # the same, during a pause in other sound
+NOISE_FALL_SECONDS = 0.5     # how quickly it's forgotten when it gets quieter
+NOISE_MARGIN = 1.3           # subtract a little extra, since noise fluctuates
+
+# --- Choosing the scene -----------------------------------------------------
+JUDGE_SECONDS = 6            # length of sound that is judged
+JUDGE_LEAST_SECONDS = 2.5    # least that is needed to leave the quiet scene
+JUDGE_EVERY_SECONDS = 0.25
+QUIET_SECONDS = 20           # silence before a pause becomes the quiet scene
+SURE_SECONDS = 1.5           # smoothing of the judgement
+SWITCH_AT = (0.35, 0.65)     # below: speaking; above: music; between: no change
+RHYTHM = (0.3, 0.5)          # repetition that counts as none, and as a clear beat
+GAPS = (0.03, 0.12)          # share of gaps typical of music, and of speech
+GAP_DB = 10                  # this far below average is a gap
+BEAT_PERIODS = (0.3, 1.0)    # seconds between beats: 200 to 60 a minute
+SCENE_FADE_SECONDS = 1.5     # fade between scenes; nearly complete after 5 s
+# ----------------------------------------------------------------------------
+
+SCENES = tuple(PALETTES)
+# Third-octave bands from 80 Hz to 8 kHz, for measuring tone.
+BAND_EDGES = [80 * 2 ** (step / 3) for step in range(21)]
+BAND_OCTAVES = [math.log2(low * high) / 2
+                for low, high in zip(BAND_EDGES, BAND_EDGES[1:])]
+NOTES_HZ = (80, 1500)        # where to look for the sharp peaks of notes
+METER_WIDTH = 10
+
+
+def ramp(value, ends):
+    """Return how far a value lies between two ends, limited to 0-1."""
+    return min(1, max(0, (value - ends[0]) / (ends[1] - ends[0])))
+
+
+def pitch_ramp(hz, ends):
+    return ramp(math.log2(hz), [math.log2(end) for end in ends])
+
+
+def gradient_at(position, colors):
+    """Return the color at 0-1 along a palette, from its first to its last."""
+    step = position * (len(colors) - 1)
+    index = min(int(step), max(0, len(colors) - 2))
+    return mix(colors[index], colors[min(index + 1, len(colors) - 1)],
+               step - index)
+
+
+def mix(first, second, amount):
+    return tuple(a + (b - a) * amount for a, b in zip(first, second))
+
+
+class Listener(react.Listener):
+    """Also measures bands of tone, a voice's pitch, and sudden new sound."""
+
+    def __init__(self):
+        super().__init__()
+        self.sound = (self.numpy.zeros(len(BAND_OCTAVES)), None, 0.0, 0.0)
+        self.onset = 0.0
+        self.bands = None
+
+    def set_rate(self, rate):
+        super().set_rate(rate)
+        np = self.numpy
+        self.rate = rate
+        hz = np.fft.rfftfreq(react.WINDOW, 1 / rate)
+        self.band_starts = np.searchsorted(hz, BAND_EDGES)
+        self.note_bins = (hz > NOTES_HZ[0]) & (hz < NOTES_HZ[1])
+        self.voice_bins = np.fft.rfftfreq(2 * react.WINDOW, 1 / rate) < 900
+        self.lags = (int(rate / 400), int(rate / 70))
+        own = np.fft.irfft(abs(np.fft.rfft(self.shape, 2 * react.WINDOW)) ** 2)
+        self.shape_match = own[:self.lags[1] + 1] / own[0]
+
+    def callback(self, samples, frames, time_info, status):
+        super().callback(samples, frames, time_info, status)
+        np = self.numpy
+        shaped = (self.window - self.window.mean()) * self.shape
+        power = abs(np.fft.rfft(shaped)) ** 2
+        totals = np.concatenate(([0], np.cumsum(power)))
+        bands = np.maximum(0, np.diff(totals[self.band_starts]))
+        loudness = np.log(np.sqrt(bands) + 1e-3)
+        onset = 0.0
+        if self.bands is not None:
+            onset = float(np.maximum(0, loudness - self.bands).mean())
+        self.bands = loudness
+
+        pitch, voiced = self.find_pitch(shaped)
+        with self.lock:
+            self.sound = (bands, power[self.note_bins], pitch, voiced)
+            self.onset = max(self.onset, onset)
+
+    def find_pitch(self, shaped):
+        """Return the pitch in Hz, and 0-1 for how clearly it is a pitch."""
+        np = self.numpy
+        spectrum = abs(np.fft.rfft(shaped, 2 * react.WINDOW)) ** 2
+        match = np.fft.irfft(spectrum * self.voice_bins)[:self.lags[1] + 1]
+        if match[0] <= 0:
+            return 0.0, 0.0
+        match = match / match[0] / self.shape_match
+        shortest = self.lags[0]
+        peaks = shortest + 1 + np.flatnonzero(
+            (match[shortest + 1:-1] > match[shortest:-2])
+            & (match[shortest + 1:-1] >= match[shortest + 2:]))
+        best = match[peaks].max(initial=0.0)
+        if best <= 0:
+            return 0.0, 0.0
+        # The first strong peak is the pitch; later ones are octaves below it.
+        lag = peaks[match[peaks] >= 0.85 * best][0]
+        return self.rate / float(lag), min(1.0, float(best))
+
+    def take_sound(self):
+        """Return (bands, notes, pitch, voiced, onset) since the last call."""
+        with self.lock:
+            onset, self.onset = self.onset, 0.0
+            return (*self.sound, onset)
+
+
+class Noise:
+    """Learns steady background noise, and subtracts it from the sound."""
+
+    def __init__(self):
+        import numpy
+        self.numpy = numpy
+        self.db = music.SILENCE_DB
+        self.bands = numpy.zeros(len(BAND_OCTAVES))
+        self.moments = collections.deque()
+        self.clock = self.checked = 0.0
+
+    def update(self, db, bands, notes, elapsed):
+        self.clock += elapsed
+        if notes is not None:
+            self.moments.append((self.clock, db, bands, notes))
+        while self.moments and self.moments[0][0] < self.clock - JUDGE_SECONDS:
+            self.moments.popleft()
+        if db < self.db:
+            change = (db - self.db) * react.share(elapsed, NOISE_FALL_SECONDS)
+            self.db += change
+            self.bands = self.bands * 10 ** (change / 10)
+        if self.moments and self.clock - self.checked >= JUDGE_EVERY_SECONDS:
+            self.checked = self.clock
+            self.learn()
+
+    def learn(self):
+        np = self.numpy
+        volumes = np.array([moment[1] for moment in self.moments])
+        average = react.to_db(float((10 ** (volumes / 10)).mean()))
+        for seconds in (NOISE_SECONDS, PAUSE_NOISE_SECONDS):
+            if self.clock - self.moments[0][0] < seconds:
+                continue
+            lately = [moment for moment in self.moments
+                      if moment[0] > self.clock - seconds]
+            if len(lately) < 10:
+                continue
+            _, db, bands, notes = zip(*lately)
+            level = float(np.mean(db))
+            is_pause = level < average - GAP_DB
+            if ((seconds == NOISE_SECONDS or is_pause)
+                    and np.convolve(db, np.full(5, 0.2), "valid").std() < STEADY_DB
+                    and self.sharpness(np.mean(notes, axis=0)) < SMOOTH_SPECTRUM):
+                self.db = level
+                self.bands = np.mean(bands, axis=0)
+                return
+
+    def sharpness(self, spectrum):
+        """Return how far a spectrum's peaks stand out from their surroundings."""
+        np = self.numpy
+        heights = np.log(spectrum + 1e-12)
+        around = np.convolve(np.pad(heights, 4, "edge"), np.full(9, 1 / 9), "valid")
+        return float((heights - around).std())
+
+    def threshold(self):
+        """Return the volume above which something counts as sound."""
+        return max(QUIETEST_DB, self.db + ABOVE_NOISE_DB)
+
+    def without(self, power):
+        """Return power, or an array of powers, with the noise subtracted."""
+        return self.numpy.maximum(
+            0, power - NOISE_MARGIN * 10 ** (self.db / 10))
+
+    def tone(self, bands):
+        """Return the middle of the sound in Hz, ignoring the noise; 0 if none."""
+        np = self.numpy
+        strengths = np.sqrt(np.maximum(0, bands - NOISE_MARGIN * self.bands))
+        total = float(strengths.sum())
+        if total <= 0:
+            return 0.0
+        return 2 ** float((strengths * BAND_OCTAVES).sum() / total)
+
+
+class Level:
+    """Measures how loud the sound gets, then holds that level."""
+
+    def __init__(self, sensitivity):
+        self.sensitivity = sensitivity or STARTING_SENSITIVITY
+        self.held = sensitivity is not None
+        self.heard = []
+        self.seconds = 0.0
+
+    def update(self, db, elapsed):
+        """Take in some sound; return True when the measurement is complete."""
+        self.heard.append(db)
+        self.seconds += elapsed
+        if self.seconds < 1:
+            return False
+        peak = sorted(self.heard)[int(len(self.heard) * 0.95)]
+        # The inverse of full_db below, as a whole number usable with -s.
+        self.sensitivity = min(100, max(1, round(-2 * (peak + HEADROOM_DB + 5))))
+        self.held = self.seconds >= MEASURE_SECONDS
+        return self.held
+
+    def full_db(self):
+        return -5 - self.sensitivity / 2
+
+
+class SceneFinder:
+    """Judges whether recent sound is speaking, music or mostly quiet."""
+
+    def __init__(self, noise):
+        self.numpy = noise.numpy
+        self.noise = noise
+        self.moments = collections.deque()
+        self.clock = self.judged = self.lively = 0.0
+        self.scene = "quiet"
+        self.music = None      # 0 surely speaking, 1 surely music
+        self.rhythm = self.gaps = 0.0
+
+    def update(self, db, voiced, onset, elapsed):
+        self.clock += elapsed
+        self.moments.append((self.clock, db, voiced > 0.6, onset))
+        while self.moments[0][0] < self.clock - JUDGE_SECONDS:
+            self.moments.popleft()
+        if self.clock - self.judged >= JUDGE_EVERY_SECONDS:
+            self.judge(self.clock - self.judged)
+            self.judged = self.clock
+        return self.scene
+
+    def judge(self, elapsed):
+        np = self.numpy
+        times, db, voiced, onset = np.array(self.moments, float).T
+        active = db > self.noise.threshold()
+        if active.mean() < 0.12:
+            # The light is white in any pause. Changing scene only after a long
+            # one means that carrying on starts with the right palette.
+            if self.clock - self.lively > QUIET_SECONDS:
+                self.scene, self.music = "quiet", None
+            return
+        self.lively = self.clock
+        first = int(active.argmax())  # ignore the silence before the sound
+        times, db, active, voiced, onset = (
+            values[first:] for values in (times, db, active, voiced, onset))
+        if times[-1] - times[0] < JUDGE_LEAST_SECONDS:
+            return
+
+        power = self.noise.without(10 ** (db / 10))
+        average = react.to_db(float(power.mean()))
+        db = 10 * np.log10(np.maximum(power, 1e-12))
+        self.gaps = float((db < average - GAP_DB).mean())
+        self.rhythm = self.find_rhythm(times, onset)
+        likely = 1 - ((1 - ramp(self.rhythm, RHYTHM)) * ramp(self.gaps, GAPS))
+        if self.music is None:
+            self.music = likely
+        self.music += (likely - self.music) * react.share(elapsed, SURE_SECONDS)
+
+        if self.scene == "quiet":
+            # Taps and rustling are neither lasting nor voiced enough to count.
+            sounding = active.mean()
+            is_voice = voiced[active > 0].mean() > 0.3
+            if sounding > 0.8 or (sounding > 0.4 and is_voice):
+                self.scene = "music" if self.music > 0.5 else "speaking"
+        elif self.music < SWITCH_AT[0]:
+            self.scene = "speaking"
+        elif self.music > SWITCH_AT[1]:
+            self.scene = "music"
+
+    def find_rhythm(self, times, onset):
+        """Return 0-1 for how regularly new sounds repeat at a beat's pace."""
+        np = self.numpy
+        step = 0.03
+        even = np.interp(np.arange(times[0], times[-1], step), times, onset)
+        even = np.convolve(even, [0.25, 0.5, 0.25], "same")
+        even = even - even.mean()
+        size = float((even ** 2).mean())
+        if size < 1e-9:
+            return 0.0
+        lags = range(round(BEAT_PERIODS[0] / step),
+                     min(round(BEAT_PERIODS[1] / step) + 1, len(even) // 2))
+        return max(0.0, max((float((even[lag:] * even[:-lag]).mean()) / size
+                             for lag in lags), default=0.0))
+
+
+class Interpreter:
+    """Turns sound into scenes, a hue, an amount of color and a brightness."""
+
+    def __init__(self, sensitivity, scene=None):
+        self.locked = scene
+        self.scene = scene or "quiet"
+        self.weights = {name: float(name == self.scene) for name in SCENES}
+        self.noise = Noise()
+        self.finder = SceneFinder(self.noise)
+        self.level = Level(sensitivity)
+        self.just_measured = False
+        # Brightness is react.py's, so it swells and fades in the same way.
+        self.reactor = react.Reactor(STARTING_SENSITIVITY, 1)
+        self.tones = {name: 0.5 for name in SCENES}
+        self.toned = dict.fromkeys(SCENES, False)
+        self.lean = self.lean_goal = 0.0
+        self.color = 0.0
+        self.silent = PAUSE_SECONDS
+
+    def update(self, power, bass, sound, elapsed):
+        bands, notes, pitch, voiced, onset = sound
+        db = react.to_db(power)
+        self.noise.update(db, bands, notes, elapsed)
+        found = self.finder.update(db, voiced, onset, elapsed)
+        self.scene = self.locked or found
+        active = db > self.noise.threshold()
+        # From here on, only what is heard over the noise matters.
+        power = float(self.noise.without(power)) if db > self.noise.db + 3 else 0.0
+        db = react.to_db(power)
+        tone = self.noise.tone(bands)
+
+        for name in SCENES:
+            self.weights[name] += ((float(name == self.scene)
+                                    - self.weights[name])
+                                   * react.share(elapsed, SCENE_FADE_SECONDS))
+
+        self.just_measured = (active and self.scene != "quiet"
+                              and not self.level.held
+                              and self.level.update(db, elapsed))
+        full_db = self.level.full_db()
+        self.reactor.swell.full_db = full_db
+        self.reactor.energy_meter.loudest = full_db - 6  # as in react.Energy
+        _, intensity = self.reactor.update(power, bass, elapsed)
+
+        if active:
+            if voiced > 0.6 and VOICE_HZ[0] / 1.2 < pitch < VOICE_HZ[1] * 1.4:
+                self.follow_tone("speaking", pitch_ramp(pitch, VOICE_HZ), elapsed)
+            if tone:
+                self.follow_tone("music", pitch_ramp(tone, SOUND_HZ), elapsed)
+                self.follow_tone("quiet", pitch_ramp(tone, SOUND_HZ), elapsed)
+        self.follow_beat(elapsed)
+        self.follow_color(active, intensity, elapsed)
+        return intensity
+
+    def follow_tone(self, scene, position, elapsed):
+        if self.toned[scene]:
+            position = self.tones[scene] + ((position - self.tones[scene])
+                                            * react.share(elapsed, TONE_SECONDS))
+        self.tones[scene] = position
+        self.toned[scene] = True
+
+    def follow_beat(self, elapsed):
+        self.lean_goal *= math.exp(-elapsed / BEAT_LEAN_SECONDS)
+        if self.reactor.beat:
+            self.lean_goal = 1.0
+        self.lean += ((self.lean_goal - self.lean)
+                      * react.share(elapsed, react.GLIDE_SECONDS))
+
+    def follow_color(self, active, intensity, elapsed):
+        self.silent = 0.0 if active else self.silent + elapsed
+        # Small sounds in a quiet room get their color just for being there.
+        goal = 1.0 if self.scene == "quiet" else intensity
+        if active and goal > self.color:
+            seconds = COLOR_RISE_SECONDS
+        elif active:
+            seconds = COLOR_EASE_SECONDS
+        elif self.silent > PAUSE_SECONDS:
+            goal, seconds = 0.0, WHITEN_SECONDS
+        else:
+            return  # a pause: hold the color
+        self.color += (goal - self.color) * react.share(elapsed, seconds)
+
+    def rgb(self, palettes, white):
+        """Blend the scenes' colors, each mixed with white."""
+        blend = (0.0, 0.0, 0.0)
+        for name, weight in self.weights.items():
+            position = self.tones[name]
+            if name == "music":
+                position = min(1, position + self.lean * BEAT_LEAN)
+            color = mix(white, gradient_at(position, palettes[name]),
+                        self.color * MOST_COLOR[name])
+            blend = tuple(a + b * weight for a, b in zip(blend, color))
+        return blend
+
+
+def show_meter(interpreter, db, brightness):
+    place = round(interpreter.tones[interpreter.scene] * (METER_WIDTH - 1))
+    tone = "-" * place + "O" + "-" * (METER_WIDTH - 1 - place)
+    print(f"\r{db:4.0f} dB (noise {max(-99, interpreter.noise.db):3.0f})  "
+          f"{interpreter.scene:<8}  tone [{tone}]  "
+          f"color {interpreter.color * MOST_COLOR[interpreter.scene]:4.0%}  "
+          f"bright {brightness:3.0f}% ", end="", flush=True)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Color a DMX light by interpreting sound: white in silence, "
+                    "brighter and more colored when louder, with a palette each "
+                    "for speaking, music and quiet.")
+    parser.add_argument("--scene", choices=("auto", *SCENES), default="auto",
+                        help="stay in one scene (default: auto, which chooses)")
+    for name in SCENES:
+        parser.add_argument(f"--{name}", type=react.parse_colors,
+                            metavar="PALETTE",
+                            help=f"palette for {name}, from low to high tones: a "
+                                 "name such as aurora, a file, or spectrum "
+                                 "(default: built in)")
+    parser.add_argument("--white", type=light.parse_color, default=WHITE,
+                        metavar="COLOR",
+                        help=f"color during silence (default: {WHITE})")
+    parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
+                        metavar="1-100",
+                        help="higher reacts to quieter sound (default: measures "
+                             f"the first {MEASURE_SECONDS} seconds of speaking "
+                             "or music, then holds)")
+    parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
+                        help="brightness during silence (default: 35%% of "
+                             "--brightness)")
+    parser.add_argument("-b", "--brightness", type=light.parse_brightness,
+                        default=100, metavar="PERCENT",
+                        help="brightness at full volume (default: 100)")
+    parser.add_argument("--balance", type=flow.parse_balance,
+                        default=flow.BALANCE, metavar="R,G,B",
+                        help="as for flow.py (default: "
+                             f"{','.join(map(str, flow.BALANCE))})")
+    parser.add_argument("-d", "--device", type=music.parse_device,
+                        help="microphone number or name (default: system input)")
+    parser.add_argument("-a", "--address", type=light.parse_address, default=1,
+                        help="light's DMX start address (default: 1)")
+    parser.add_argument("-p", "--port",
+                        help=f"serial port (default: the only {light.PORT_PATTERN})")
+    parser.add_argument("-t", "--time", type=light.parse_seconds,
+                        metavar="SECONDS",
+                        help="stop after this long (default: run until Ctrl-C)")
+    args = parser.parse_args(argv)
+    if not any(args.white):
+        parser.error("--white can't be black")
+    if args.min is None:
+        args.min = args.brightness * 0.35
+    if args.min > args.brightness:
+        parser.error("--min can't be higher than --brightness")
+    return args
+
+
+def match_colors(args):
+    """Return ({scene: colors}, white), all looking equally bright."""
+    chosen = {name: getattr(args, name)
+              or [light.parse_color(color) for color in PALETTES[name]]
+              for name in SCENES}
+    white, *rest = flow.even_out([args.white, *sum(chosen.values(), [])],
+                                 args.balance)
+    palettes = {}
+    for name, colors in chosen.items():
+        palettes[name], rest = rest[:len(colors)], rest[len(colors):]
+    return palettes, white
+
+
+def run(args, sounddevice):
+    palettes, white = match_colors(args)
+    listener = Listener()
+    interpreter = Interpreter(args.sensitivity,
+                              None if args.scene == "auto" else args.scene)
+    meter = sys.stdout.isatty()
+    started = previous = time.monotonic()
+    warned = False
+
+    def next_frame():
+        nonlocal previous, warned
+        now = time.monotonic()
+        power, bass = listener.take()
+        intensity = interpreter.update(power, bass, listener.take_sound(),
+                                       now - previous)
+        previous = now
+        brightness = args.min + (args.brightness - args.min) * intensity
+
+        if (not warned and not listener.heard_anything
+                and now - started > music.SILENCE_WARNING_SECONDS):
+            warned = True
+            print(f"\nNo sound at all from the audio input. "
+                  f"{music.SILENCE_ADVICE}, or choose another input with "
+                  "--device.", file=sys.stderr)
+        if interpreter.just_measured:
+            print(f"\nLevel measured and held; -s {interpreter.level.sensitivity} "
+                  "gives the same next time", flush=True)
+        if meter:
+            show_meter(interpreter, react.to_db(power), brightness)
+        return light.build_frame(
+            light.color_levels(interpreter.rgb(palettes, white), brightness),
+            args.address)
+
+    light.build_frame(light.color_levels((0, 0, 0), 0), args.address)  # check
+    port = args.port or light.find_port()
+    stream = sounddevice.InputStream(device=args.device, channels=1,
+                                     blocksize=music.BLOCK_SIZE,
+                                     dtype="float32", callback=listener.callback)
+    listener.set_rate(stream.samplerate)
+    with stream:
+        print(f"Listening; sending to address {args.address} on {port}"
+              + ("" if args.time else " (Ctrl-C to stop)"), flush=True)
+        light.send(port, next_frame, args.time)
+
+
+def main():
+    args = parse_args()
+    try:
+        import numpy  # noqa: F401
+        import serial  # noqa: F401
+        import sounddevice
+    except ImportError as error:
+        sys.exit(f"interpret.py: {error}; see README.md for setup")
+
+    try:
+        run(args, sounddevice)
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError, sounddevice.PortAudioError) as error:
+        sys.exit(f"\ninterpret.py: {error}")
+    print()
+
+
+if __name__ == "__main__":
+    main()
