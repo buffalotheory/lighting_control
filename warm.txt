@@ -1,0 +1,15 @@
+# Warm colors for flow.py
+#
+# One color per line: a hex value (RRGGBB) or a color name known to light.py.
+# Text after "# " is a comment. The light fades from each color to the next, and
+# from the last back to the first. Only the hue matters: flow.py evens out the
+# brightness.
+
+FF0000  # red
+FF2800  # red-orange
+FF5000  # orange
+FF7800  # amber
+FFA000  # gold
+FF963C  # warm white
+FF5014  # coral
+FF1428  # rose

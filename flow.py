@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Flow a DMX light through the spectrum while its brightness follows the music."""
+"""Flow a DMX light through colors while its brightness follows the music."""
 
 import argparse
+import re
 import sys
 import time
 
@@ -14,37 +15,80 @@ import music
 BALANCE = (70, 45, 100)
 # ----------------------------------------------------------------------------
 
+SPECTRUM = [light.COLORS["red"], light.COLORS["green"], light.COLORS["blue"]]
+
 
 def parse_balance(text):
     """Turn '70,45,100' into (70.0, 45.0, 100.0)."""
     parts = text.split(",")
     if len(parts) != 3:
         raise argparse.ArgumentTypeError("use RED,GREEN,BLUE, such as 70,45,100")
-    return tuple(light.parse_brightness(part) for part in parts)
+    balance = tuple(light.parse_brightness(part) for part in parts)
+    if 0 in balance:
+        raise argparse.ArgumentTypeError("each value must be above 0")
+    return balance
 
 
-def spectrum_color(position, balance):
+def parse_palette(path):
+    """Read a list of colors, one per line, from a file."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            lines = file.read().splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise argparse.ArgumentTypeError(f"can't read '{path}': {error}")
+
+    colors = []
+    for number, line in enumerate(lines, 1):
+        # A comment is '#' followed by a space, so '#FF8800' is still a color.
+        text = re.sub(r"(^|\s)#(\s.*)?$", "", line).strip()
+        if not text:
+            continue
+        try:
+            color = light.parse_color(text)
+        except argparse.ArgumentTypeError as error:
+            raise argparse.ArgumentTypeError(f"{path} line {number}: {error}")
+        if not any(color):
+            raise argparse.ArgumentTypeError(
+                f"{path} line {number}: black can't be used in a palette")
+        colors.append(color)
+    if not colors:
+        raise argparse.ArgumentTypeError(f"{path} has no colors in it")
+    return colors
+
+
+def even_out(colors, balance):
+    """Scale colors to look equally bright, and as bright as the light allows."""
+    evened = []
+    for color in colors:
+        apparent = sum(level / share for level, share in zip(color, balance))
+        evened.append([level / apparent for level in color])
+    scale = 255 / max(max(color) for color in evened)
+    return [tuple(level * scale for level in color) for color in evened]
+
+
+def color_at(position, colors):
     """Return (red, green, blue) for a position in the cycle, from 0 to 1.
 
-    Neighboring colors are crossfaded so that their shares always add up to 1.
-    With balanced colors, that keeps the overall brightness steady.
+    Neighboring colors are crossfaded with shares that always add up to 1, which
+    keeps the brightness steady between colors that look equally bright.
     """
-    step, fade = divmod(position * 3, 1)
-    current = int(step) % 3
-    shares = [0.0, 0.0, 0.0]
-    shares[current] = 1 - fade
-    shares[(current + 1) % 3] = fade
-    return tuple(255 * share * level / 100
-                 for share, level in zip(shares, balance))
+    step, fade = divmod(position * len(colors), 1)
+    current = colors[int(step) % len(colors)]
+    following = colors[(int(step) + 1) % len(colors)]
+    return tuple(a * (1 - fade) + b * fade for a, b in zip(current, following))
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Flow a DMX light through the spectrum while its brightness "
+        description="Flow a DMX light through colors while its brightness "
                     "follows the sound at the computer's microphone.")
+    parser.add_argument("--palette", type=parse_palette, default=SPECTRUM,
+                        metavar="FILE",
+                        help="file of colors to flow through, one per line "
+                             "(default: the full spectrum)")
     parser.add_argument("-c", "--cycle", type=light.parse_seconds, default=60,
                         metavar="SECONDS",
-                        help="time for one trip through the spectrum "
+                        help="time for one trip through all the colors "
                              "(default: 60)")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
                         default=50, metavar="1-100",
@@ -76,6 +120,7 @@ def parse_args(argv=None):
 
 
 def run(args, sounddevice):
+    colors = even_out(args.palette, args.balance)
     listener = music.Listener()
     follower = music.Follower(args.sensitivity)
     meter = sys.stdout.isatty()
@@ -89,7 +134,7 @@ def run(args, sounddevice):
         intensity = follower.update(db, now - previous)
         previous = now
         brightness = args.min + (args.brightness - args.min) * intensity
-        color = spectrum_color((now - started) / args.cycle % 1, args.balance)
+        color = color_at((now - started) / args.cycle % 1, colors)
 
         if (not warned and not listener.heard_anything
                 and now - started > music.SILENCE_WARNING_SECONDS):
