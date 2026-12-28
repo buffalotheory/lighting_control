@@ -2,6 +2,7 @@
 """Flow a DMX light through colors while its brightness follows the music."""
 
 import argparse
+import math
 import re
 import sys
 import time
@@ -13,6 +14,14 @@ import music
 # Level of red, green and blue, in percent, at which each looks equally bright.
 # These are estimates: LEDs and eyes differ, so adjust them with --balance.
 BALANCE = (70, 45, 100)
+
+# --- Response to sound ------------------------------------------------------
+RANGE_DB = 18         # difference between the quietest and loudest sound shown
+CONTRAST = 2          # above 1, beats stand out more from quieter sound
+# Automatic sensitivity: the volume treated as "loud" follows the music.
+AUTO_RISE_SECONDS = 0.5   # how quickly it adapts to louder music
+AUTO_FALL_DB = 1          # how quickly it adapts to quieter music, per second
+AUTO_LOWEST_DB = -50      # stops it from amplifying the noise of a quiet room
 # ----------------------------------------------------------------------------
 
 SPECTRUM = [light.COLORS["red"], light.COLORS["green"], light.COLORS["blue"]]
@@ -78,6 +87,35 @@ def color_at(position, colors):
     return tuple(a * (1 - fade) + b * fade for a, b in zip(current, following))
 
 
+class Swell:
+    """Turns volumes into a 0-1 intensity that swells and fades gently."""
+
+    def __init__(self, sensitivity, smooth):
+        self.automatic = sensitivity is None
+        self.full_db = AUTO_LOWEST_DB if self.automatic else -5 - sensitivity / 2
+        self.smooth = smooth
+        self.pulse = self.halfway = self.intensity = 0.0
+
+    def adapt(self, db, elapsed):
+        if db > self.full_db:
+            self.full_db += ((db - self.full_db)
+                             * (1 - math.exp(-elapsed / AUTO_RISE_SECONDS)))
+        else:
+            self.full_db = max(AUTO_LOWEST_DB,
+                               self.full_db - AUTO_FALL_DB * elapsed)
+
+    def update(self, db, elapsed):
+        if self.automatic:
+            self.adapt(db, elapsed)
+        target = min(1.0, max(0.0, 1 + (db - self.full_db) / RANGE_DB)) ** CONTRAST
+        self.pulse = max(target, self.pulse * math.exp(-elapsed / self.smooth))
+        # Two rounds of smoothing remove both sudden jumps and sharp corners.
+        amount = 1 - math.exp(-elapsed / (self.smooth / 4))
+        self.halfway += (self.pulse - self.halfway) * amount
+        self.intensity += (self.halfway - self.intensity) * amount
+        return self.intensity
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Flow a DMX light through colors while its brightness "
@@ -86,16 +124,21 @@ def parse_args(argv=None):
                         metavar="FILE",
                         help="file of colors to flow through, one per line "
                              "(default: the full spectrum)")
-    parser.add_argument("-c", "--cycle", type=light.parse_seconds, default=60,
+    parser.add_argument("-c", "--cycle", type=light.parse_seconds, default=120,
                         metavar="SECONDS",
                         help="time for one trip through all the colors "
-                             "(default: 60)")
+                             "(default: 120)")
+    parser.add_argument("--smooth", type=light.parse_seconds, default=0.5,
+                        metavar="SECONDS",
+                        help="how gently brightness follows the sound; higher "
+                             "is calmer, lower is livelier (default: 0.5)")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
-                        default=50, metavar="1-100",
-                        help="higher reacts to quieter sound (default: 50)")
-    parser.add_argument("--min", type=light.parse_brightness, default=20,
+                        metavar="1-100",
+                        help="higher reacts to quieter sound (default: adjusts "
+                             "itself to the music)")
+    parser.add_argument("--min", type=light.parse_brightness, default=30,
                         metavar="PERCENT",
-                        help="brightness during silence (default: 20)")
+                        help="brightness during silence (default: 30)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         default=100, metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
@@ -122,7 +165,7 @@ def parse_args(argv=None):
 def run(args, sounddevice):
     colors = even_out(args.palette, args.balance)
     listener = music.Listener()
-    follower = music.Follower(args.sensitivity)
+    swell = Swell(args.sensitivity, args.smooth)
     meter = sys.stdout.isatty()
     started = previous = time.monotonic()
     warned = False
@@ -131,7 +174,7 @@ def run(args, sounddevice):
         nonlocal previous, warned
         now = time.monotonic()
         db = listener.take_db()
-        intensity = follower.update(db, now - previous)
+        intensity = swell.update(db, now - previous)
         previous = now
         brightness = args.min + (args.brightness - args.min) * intensity
         color = color_at((now - started) / args.cycle % 1, colors)
