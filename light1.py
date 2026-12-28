@@ -6,14 +6,13 @@ import glob
 import sys
 import time
 
-# --- Light's channel layout -------------------------------------------------
+# --- Light's channel layout: Eurolite LED PARty TCL Spot (42110193) ----------
 # Channel numbers are relative to the light's start address (1 = first channel).
-# PROVISIONAL: find the real layout with --raw, then correct it here.
 COLOR_CHANNELS = {"red": 1, "green": 2, "blue": 3}
 
 # Channels held at a constant value whenever a color is set.
-# Example, for a master dimmer on channel 4: {4: 255}
-FIXED_CHANNELS = {}
+# 4 = total brightness, 5 = effects (0 none, 1-10 sound control, 11-255 strobe)
+FIXED_CHANNELS = {4: 255, 5: 0}
 # ----------------------------------------------------------------------------
 
 PORT_PATTERN = "/dev/cu.usbserial-*"

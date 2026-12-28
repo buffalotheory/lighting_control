@@ -145,14 +145,19 @@ def find_port():
                      f"{', '.join(ports)}")
 
 
-def send(port, frame, seconds):
-    """Send the frame repeatedly, for a number of seconds or until Ctrl-C."""
+def send(port, next_frame, seconds):
+    """Send frames for a number of seconds, or until Ctrl-C.
+
+    next_frame is called before each send, about 30 times a second, and returns
+    the frame to send.
+    """
     import serial  # imported here so --help works without pyserial
 
     with serial.Serial(port, 250000, bytesize=8, parity="N", stopbits=2) as s:
         s.rts = False                # enable the RS-485 transmitter
         end = None if seconds is None else time.monotonic() + seconds
         while end is None or time.monotonic() < end:
+            frame = next_frame()
             s.break_condition = True
             time.sleep(0.001)
             s.break_condition = False
@@ -203,7 +208,7 @@ def main():
         shown = ", ".join(f"{c}={v}" for c, v in sorted(levels.items()))
         print(f"Sending {shown} at address {args.address} on {port}"
               + ("" if args.time else " (Ctrl-C to stop)"), flush=True)
-        send(port, frame, args.time)
+        send(port, lambda: frame, args.time)
     except KeyboardInterrupt:
         print()
     except ImportError:

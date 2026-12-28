@@ -1,17 +1,21 @@
-# light.py
+# DMX light control
 
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
-using an Enttec Open DMX USB adapter. It can set a static color, strobe, or
-switch on the light's sound control.
+using an Enttec Open DMX USB adapter.
+
+- `light.py` sets a static color, strobe, or the light's own sound control.
+- `music.py` makes the brightness follow the sound at the computer's microphone.
+
+Keep both files in the same folder, since `music.py` uses `light.py`.
 
 ## Setup
 
-Requires Python 3.9 or later and pyserial. To install pyserial in its own
-environment:
+Requires Python 3.9 or later and pyserial. `music.py` also needs sounddevice and
+numpy. To install them in their own environment:
 
 ```
 python3 -m venv ~/dmxtest
-~/dmxtest/bin/pip install pyserial
+~/dmxtest/bin/pip install pyserial sounddevice numpy
 ```
 
 On the light, press MENU until the display shows `d` and a number, then use
@@ -20,7 +24,7 @@ flashes in the display while the light is receiving DMX.
 
 Quit any other program using the adapter, such as QLC+.
 
-## Usage
+## light.py
 
 ```
 ~/dmxtest/bin/python light.py COLOR [options]
@@ -60,6 +64,34 @@ purple, pink.
 The command keeps sending until it is stopped. What the light does after that
 depends on the light: it may hold the color, go dark or start a built-in program.
 
+## music.py
+
+```
+python music.py red
+python music.py purple --sensitivity 70 --min 10
+python music.py --list-devices
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `COLOR` | Color name or hex value, as for `light.py` | |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | 50 |
+| `--min` | Brightness during silence, 0-100% | 0 |
+| `-b`, `--brightness` | Brightness at full volume, 0-100% | 100 |
+| `-d`, `--device` | Microphone number or name | system input |
+| `--list-devices` | List audio devices and exit | |
+| `-a`, `-p`, `-t` | Address, port and time, as for `light.py` | |
+
+While running, it shows the measured volume and the resulting brightness. If the
+bar stays near full, lower the sensitivity; if it barely moves, raise it.
+
+macOS asks for microphone permission on first use. If the volume stays at
+-120 dB, allow your terminal app under System Settings > Privacy & Security >
+Microphone, then restart it.
+
+The fade time, volume range and contrast can be changed at the top of
+`music.py`.
+
 ## Channels
 
 | Channel | Level | Function |
@@ -94,11 +126,15 @@ epilepsy.
 
 The strobe runs at a fixed speed and does not respond to sound.
 
-## Sound control
+## The light's own sound control
 
 `--sound` hands control to the light, which changes color to the rhythm of the
 music. According to the manual, this needs sufficient bass. The light picks the
 colors itself, so `--sound` can't be combined with a `COLOR`.
+
+It only switches color; it does not change intensity. In testing, channel 4
+levels of 60 and 255 and channel 5 levels of 1, 5 and 10 all looked the same. Use
+`music.py` for brightness that follows the sound.
 
 To use it without a computer, press MENU on the light until the display shows
 `A4`. To return to DMX mode, press MENU until it shows `d001`.
