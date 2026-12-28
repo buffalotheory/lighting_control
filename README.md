@@ -5,18 +5,65 @@ using an Enttec Open DMX USB adapter.
 
 - `light.py` sets a static color, strobe, or the light's own sound control.
 - `music.py` makes the brightness follow the sound at the computer's microphone.
+- `flow.py` is soothing: colors flow slowly through a palette, while the
+  brightness swells gently with the sound.
+- `react.py` is lively: colors change faster as the music gets louder and busier,
+  and each beat pushes them on.
 
-Keep both files in the same folder, since `music.py` uses `light.py`.
+Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
+`warm.txt`) in the same folder, since they depend on each other. The same files
+work on macOS and Linux.
+
+Quick start, once set up:
+
+```
+python light.py red -t 5      # check that the light responds
+python flow.py forest         # relax
+python react.py               # party
+```
+
+Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
+on Linux.
 
 ## Setup
 
-Requires Python 3.9 or later and pyserial. `music.py` also needs sounddevice and
-numpy. To install them in their own environment:
+### Hardware
+
+```
+computer --USB--> Enttec Open DMX USB --DMX cable--> light (DMX IN)
+```
+
+The light has 3-pin DMX connectors. A single light on a very short cable has
+worked without a terminator. For longer cables or several lights, the manual
+calls for a 120 ohm terminator in the last light's DMX OUT.
+
+### Software
+
+Requires Python 3.9 or later and pyserial. `music.py`, `flow.py` and `react.py`
+also need sounddevice and numpy.
+
+#### macOS
+
+Install the libraries in their own environment:
 
 ```
 python3 -m venv ~/dmxtest
 ~/dmxtest/bin/pip install pyserial sounddevice numpy
 ```
+
+Run the scripts with `~/dmxtest/bin/python`.
+
+#### Linux (Ubuntu)
+
+```
+sudo apt install python3-serial python3-numpy python3-sounddevice
+sudo usermod -aG dialout $USER
+```
+
+Log out and back in for the second command to take effect; it gives you access to
+the serial port. Run the scripts with `python3`.
+
+### The light
 
 On the light, press MENU until the display shows `d` and a number, then use
 UP/DOWN to set it to `d001`. This selects DMX mode with start address 1. A dot
@@ -27,13 +74,13 @@ Quit any other program using the adapter, such as QLC+.
 ## light.py
 
 ```
-~/dmxtest/bin/python light.py COLOR [options]
-~/dmxtest/bin/python light.py [COLOR] --strobe SPEED [options]
-~/dmxtest/bin/python light.py --sound [options]
-~/dmxtest/bin/python light.py --raw CH=LEVEL,... [options]
+python light.py COLOR [options]
+python light.py [COLOR] --strobe SPEED [options]
+python light.py --sound [options]
+python light.py --raw CH=LEVEL,... [options]
 ```
 
-Examples, with `python` standing for `~/dmxtest/bin/python`:
+Examples:
 
 ```
 python light.py red
@@ -54,7 +101,7 @@ python light.py --raw 1=255,3=128,4=255
 | `--strobe` | Flash the color at this speed, 1-100 | off; color is white if not given |
 | `--sound` | Change color to music, using the light's microphone | off |
 | `-a`, `--address` | Light's DMX start address | 1 |
-| `-p`, `--port` | Serial port | the only `/dev/cu.usbserial-*` found |
+| `-p`, `--port` | Serial port | the only `/dev/cu.usbserial-*` (macOS) or `/dev/ttyUSB*` (Linux) found |
 | `-t`, `--time` | Stop after this many seconds | run until Ctrl-C |
 | `--raw` | Set channels directly, levels 0-255 | |
 
@@ -85,12 +132,134 @@ python music.py --list-devices
 While running, it shows the measured volume and the resulting brightness. If the
 bar stays near full, lower the sensitivity; if it barely moves, raise it.
 
-macOS asks for microphone permission on first use. If the volume stays at
--120 dB, allow your terminal app under System Settings > Privacy & Security >
-Microphone, then restart it.
+If the volume stays at -120 dB, no sound is arriving:
+
+- **macOS** asks for microphone permission on first use. Allow your terminal app
+  under System Settings > Privacy & Security > Microphone, then restart it.
+- **Linux:** while the script is running, choose the source on the Recording tab
+  of `pavucontrol` (`sudo apt install pavucontrol`).
+
+On Linux, choosing the "Monitor" of your sound output there makes the light react
+to music playing on the computer instead of a microphone. This is usually louder,
+so start with a lower sensitivity, such as `-s 20`.
 
 The fade time, volume range and contrast can be changed at the top of
 `music.py`.
+
+## flow.py
+
+```
+python flow.py forest
+python flow.py forest --cycle 60
+python flow.py --palette cold --smooth 1
+python flow.py
+```
+
+The color flows slowly through a palette, while the brightness swells and fades
+gently with the sound. Without a mood or `--palette`, it flows through the full
+spectrum: red, yellow, green, cyan, blue, magenta and back to red.
+
+A mood sets several options at once. Any option you give as well takes priority.
+
+| Mood | Palette | `--cycle` | `--smooth` | `--min` | `-b` |
+|---|---|---|---|---|---|
+| `forest` | forest | 180 | 0.7 | 40 | 100 |
+| `cold` | cold | 240 | 1 | 40 | 100 |
+| `warm` | warm | 150 | 0.6 | 35 | 100 |
+| `aurora` | aurora | 120 | 0.5 | 25 | 100 |
+| `night` | warm | 600 | 2 | 15 | 30 |
+
+To change or add moods, edit `MOODS` at the top of `flow.py`.
+
+| Option | Meaning | Default without a mood |
+|---|---|---|
+| `--palette` | Palette name or file to flow through | full spectrum |
+| `-c`, `--cycle` | Seconds for one trip through all the colors | 120 |
+| `--smooth` | How gently brightness follows the sound, in seconds | 0.5 |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself |
+| `--min` | Brightness during silence, 0-100% | 30, scaled down with `-b` |
+| `--balance` | Percentages at which red, green and blue look equally bright | 70,45,100 |
+| `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
+
+For `--smooth`, try 0.2 for lively pulses, 1 for very soft ones, or 2 for an
+almost steady light that follows the music's overall volume.
+
+The automatic sensitivity takes about a second to adapt to louder music, and
+10-20 seconds when the music gets much quieter. The settings behind it are at the
+top of `flow.py`.
+
+## react.py
+
+```
+python react.py
+python react.py forest
+python react.py --speed 0.5
+```
+
+The script rates the music's energy from 0 to 1, half from its loudness and half
+from how often it hears a bass beat. As the energy rises, the colors move faster
+and the brightness responds more quickly. Each beat also nudges the color forward.
+
+Loudness is compared with the loudest music of the last several minutes, so any
+volume setting works. Music with little bass shows fewer beats.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `PALETTE` | Palette name or file, or `spectrum` | aurora |
+| `--speed` | How fast colors change; 2 is twice as fast, 0.5 half | 1 |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself |
+| `--min` | Brightness during silence, 0-100% | a quarter of `-b` |
+| `--balance` | See Color balance below | 70,45,100 |
+| `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
+
+While running, it shows the volume, the energy, `BEAT` when it hears one, and the
+brightness. The settings for color movement, energy and beat detection are at the
+top of `react.py`.
+
+## Palettes
+
+| Name | Colors |
+|---|---|
+| `warm` | red, orange, amber, gold, warm white, coral, rose |
+| `cold` | aqua, cyan, blues, indigo, violet, ice white |
+| `forest` | greens, with sunlight, bark and mist |
+| `aurora` | green, teal and ice blue, through indigo and violet to magenta |
+
+To make your own, create a text file with one color per line, as a hex value or a
+color name from `light.py`:
+
+```
+# Sunset
+FF5000   # orange
+#FF1428
+pink
+```
+
+Saved as `sunset.txt` beside the scripts, it can be used by name:
+
+```
+python flow.py --palette sunset
+python react.py sunset
+```
+
+- A comment needs a space after the `#`, so that `#FF1428` is read as a color.
+- Only the hue matters, because the scripts even out the brightness. Black can't
+  be used.
+- Each color gets an equal share of the palette. List a color twice in a row to
+  hold it longer.
+
+## Color balance
+
+`--balance` keeps some colors from looking brighter than others. To adjust it, use
+`flow.py` with `--min 100`, which turns off the response to sound, and lower the
+number for any color that stands out:
+
+```
+python flow.py --min 100 --cycle 15 --balance 70,35,100
+```
+
+To keep your values for both scripts, set them as `BALANCE` at the top of
+`flow.py`.
 
 ## Channels
 
