@@ -20,6 +20,13 @@ SILENCE_DB = -120
 SILENCE_WARNING_SECONDS = 3
 METER_WIDTH = 30
 
+if sys.platform == "darwin":
+    SILENCE_ADVICE = ("Check System Settings > Privacy & Security > Microphone "
+                      "for your terminal app")
+else:
+    SILENCE_ADVICE = ("Check that sound is playing, and choose the source on "
+                      "the Recording tab of pavucontrol while this is running")
+
 
 class Listener:
     """Keeps the loudest volume heard since it was last asked."""
@@ -122,9 +129,8 @@ def run(args, sounddevice):
         if (not warned and not listener.heard_anything
                 and now - started > SILENCE_WARNING_SECONDS):
             warned = True
-            print("\nNo sound at all from the microphone. On a Mac, check System "
-                  "Settings > Privacy & Security > Microphone for your terminal "
-                  "app, or choose another input with --device.", file=sys.stderr)
+            print(f"\nNo sound at all from the audio input. {SILENCE_ADVICE}, "
+                  "or choose another input with --device.", file=sys.stderr)
         if meter:
             show_meter(db, brightness)
         return light.build_frame(light.color_levels(args.color, brightness),

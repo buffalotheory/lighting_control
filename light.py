@@ -19,7 +19,9 @@ SOUND_LEVEL = 5
 STROBE_LEVELS = (11, 255)  # slowest, fastest
 # ----------------------------------------------------------------------------
 
-PORT_PATTERN = "/dev/cu.usbserial-*"
+# Where the adapter appears: macOS uses the first name, Linux the second.
+PORT_PATTERN = ("/dev/cu.usbserial-*" if sys.platform == "darwin"
+                else "/dev/ttyUSB*")
 DMX_CHANNELS = 512
 
 COLORS = {
