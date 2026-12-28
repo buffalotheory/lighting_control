@@ -1,0 +1,12 @@
+# Northern lights: greens and teals that sweep up through blue to violet and
+# magenta, then back. See the Palettes section of README.md for the format.
+
+00FF50  # green
+00FFA0  # mint
+00C8FF  # ice blue
+5000FF  # indigo
+A000FF  # violet
+FF00A0  # magenta
+7800FF  # purple
+0078FF  # blue
+00FFC8  # teal

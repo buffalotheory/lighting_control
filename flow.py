@@ -3,6 +3,7 @@
 
 import argparse
 import math
+import os
 import re
 import sys
 import time
@@ -24,6 +25,20 @@ AUTO_FALL_DB = 1          # how quickly it adapts to quieter music, per second
 AUTO_LOWEST_DB = -50      # stops it from amplifying the noise of a quiet room
 # ----------------------------------------------------------------------------
 
+# --- Moods ------------------------------------------------------------------
+# Used for any option not given on the command line.
+DEFAULTS = {"palette": None, "cycle": 120, "smooth": 0.5, "min": 30,
+            "brightness": 100}
+MOODS = {
+    "forest": {"palette": "forest", "cycle": 180, "smooth": 0.7, "min": 40},
+    "cold": {"palette": "cold", "cycle": 240, "smooth": 1, "min": 40},
+    "warm": {"palette": "warm", "cycle": 150, "smooth": 0.6, "min": 35},
+    "aurora": {"palette": "aurora", "cycle": 120, "smooth": 0.5, "min": 25},
+    "night": {"palette": "warm", "cycle": 600, "smooth": 2, "min": 15,
+              "brightness": 30},
+}
+# ----------------------------------------------------------------------------
+
 SPECTRUM = [light.COLORS["red"], light.COLORS["green"], light.COLORS["blue"]]
 
 
@@ -39,7 +54,14 @@ def parse_balance(text):
 
 
 def parse_palette(path):
-    """Read a list of colors, one per line, from a file."""
+    """Read a list of colors, one per line, from a file.
+
+    The palettes beside this script can be given by name, such as 'forest'.
+    """
+    folder = os.path.dirname(os.path.abspath(__file__))
+    built_in = os.path.join(folder, path + ".txt")
+    if os.path.exists(built_in):
+        path = built_in
     try:
         with open(path, encoding="utf-8") as file:
             lines = file.read().splitlines()
@@ -120,15 +142,17 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Flow a DMX light through colors while its brightness "
                     "follows the sound at the computer's microphone.")
-    parser.add_argument("--palette", type=parse_palette, default=SPECTRUM,
-                        metavar="FILE",
+    parser.add_argument("mood", nargs="?", choices=MOODS, metavar="MOOD",
+                        help="preset for the options below, which can still be "
+                             f"changed: {', '.join(MOODS)}")
+    parser.add_argument("--palette", type=parse_palette, metavar="FILE",
                         help="file of colors to flow through, one per line "
                              "(default: the full spectrum)")
-    parser.add_argument("-c", "--cycle", type=light.parse_seconds, default=120,
+    parser.add_argument("-c", "--cycle", type=light.parse_seconds,
                         metavar="SECONDS",
                         help="time for one trip through all the colors "
                              "(default: 120)")
-    parser.add_argument("--smooth", type=light.parse_seconds, default=0.5,
+    parser.add_argument("--smooth", type=light.parse_seconds,
                         metavar="SECONDS",
                         help="how gently brightness follows the sound; higher "
                              "is calmer, lower is livelier (default: 0.5)")
@@ -136,11 +160,11 @@ def parse_args(argv=None):
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music)")
-    parser.add_argument("--min", type=light.parse_brightness, default=30,
+    parser.add_argument("--min", type=light.parse_brightness,
                         metavar="PERCENT",
                         help="brightness during silence (default: 30)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
-                        default=100, metavar="PERCENT",
+                        metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
     parser.add_argument("--balance", type=parse_balance, default=BALANCE,
                         metavar="R,G,B",
@@ -157,6 +181,18 @@ def parse_args(argv=None):
                         metavar="SECONDS",
                         help="stop after this long (default: run until Ctrl-C)")
     args = parser.parse_args(argv)
+
+    preset = {**DEFAULTS, **MOODS.get(args.mood, {})}
+    if args.brightness is not None:  # keep the preset's room for swells
+        preset["min"] *= args.brightness / preset["brightness"]
+    for option, value in preset.items():
+        if getattr(args, option) is None:
+            if option == "palette":
+                try:
+                    value = parse_palette(value) if value else SPECTRUM
+                except argparse.ArgumentTypeError as error:
+                    parser.error(str(error))
+            setattr(args, option, value)
     if args.min > args.brightness:
         parser.error("--min can't be higher than --brightness")
     return args
