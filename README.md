@@ -62,12 +62,20 @@ Run the scripts with `~/dmxtest/bin/python`.
 #### Linux (Ubuntu)
 
 ```
-sudo apt install python3-serial python3-numpy python3-sounddevice
+sudo apt install python3-serial python3-numpy python3-sounddevice libportaudio2
 sudo usermod -aG dialout $USER
 ```
 
 Log out and back in for the second command to take effect; it gives you access to
 the serial port. Run the scripts with `python3`.
+
+If a script stops with "PortAudio library not found", `libportaudio2` is missing.
+This happens when sounddevice was installed with `pip`, which on Linux doesn't
+include PortAudio:
+
+```
+sudo apt install libportaudio2
+```
 
 ### The light
 

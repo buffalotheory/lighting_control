@@ -85,7 +85,7 @@ listens instead, and can do much more.
 ## 4. Brightness follows sound
 
 ```
-python music.py purple -t 20
+python music.py purple
 ```
 
 Speak, clap, then play a song: the louder the sound, the brighter the light. In
@@ -94,8 +94,8 @@ silence it goes dark.
 Optional: a light that never goes fully dark, and one that reacts to softer sound.
 
 ```
-python music.py cyan --min 20 -t 20
-python music.py orange --sensitivity 70 -t 20
+python music.py cyan --min 20
+python music.py orange --sensitivity 70
 ```
 
 ## 5. Soothing: flowing colors
@@ -103,7 +103,7 @@ python music.py orange --sensitivity 70 -t 20
 Play the calm song.
 
 ```
-python flow.py forest --cycle 30 -t 20
+python flow.py forest --cycle 30
 ```
 
 The colors drift through a palette, while the brightness swells gently with the
@@ -113,9 +113,9 @@ takes 3 minutes.
 Optional: other moods, and the full spectrum.
 
 ```
-python flow.py aurora --cycle 30 -t 20
-python flow.py warm --cycle 30 -t 20
-python flow.py --cycle 20 -t 20
+python flow.py aurora --cycle 30
+python flow.py warm --cycle 30
+python flow.py --cycle 20
 ```
 
 ## 6. Lively: reacting to the beat
@@ -123,7 +123,7 @@ python flow.py --cycle 20 -t 20
 Play the intense song.
 
 ```
-python react.py -t 20
+python react.py
 ```
 
 The louder and busier the music, the faster the colors change, and each bass beat
@@ -133,8 +133,8 @@ light calms down too.
 Optional:
 
 ```
-python react.py spectrum -t 20
-python react.py warm --speed 2 -t 20
+python react.py spectrum
+python react.py warm --speed 2
 ```
 
 ## 7. Interpreting what it hears
