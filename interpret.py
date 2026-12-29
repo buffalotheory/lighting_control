@@ -48,9 +48,17 @@ MEASURE_SECONDS = 8          # amount of sound to measure
 HEADROOM_DB = 3              # room left above normal peaks for emphasis
 STARTING_SENSITIVITY = 50    # used until the level has been measured
 
+# --- Extra drama for music ---------------------------------------------------
+MUSIC_BOOST_DB = 4           # brighter peaks: treat music as this much louder
+MUSIC_CONTRAST = 1.6         # deeper dips between beats; 1 is as speaking
+MUSIC_COLOR = 0.5            # stronger color: lower is stronger, 1 is as speaking
+MUSIC_DARKER = 0.8           # darker lows: share of the minimum brightness removed
+
 # --- Background noise -------------------------------------------------------
 # Steady noise, such as a fan, is learned and then subtracted from the sound.
-QUIETEST_DB = -50            # anything below this counts as silence
+UNKNOWN_DB = -50             # below this is silence, until the noise is learned
+QUIETEST_DB = -70            # below this is always silence
+FAINT_DB = 25                # so is anything this far below the measured level
 ABOVE_NOISE_DB = 8           # sound must rise this far above the noise to count
 STEADY_DB = 1.5              # loudness varying less than this may be noise
 SMOOTH_SPECTRUM = 0.8        # up to this it's noise; notes have sharper peaks
@@ -175,6 +183,8 @@ class Noise:
         import numpy
         self.numpy = numpy
         self.db = music.SILENCE_DB
+        self.learned = False
+        self.faint_db = music.SILENCE_DB  # set once the level is known
         self.bands = numpy.zeros(len(BAND_OCTAVES))
         self.moments = collections.deque()
         self.clock = self.checked = 0.0
@@ -211,6 +221,7 @@ class Noise:
                     and np.convolve(db, np.full(5, 0.2), "valid").std() < STEADY_DB
                     and self.sharpness(np.mean(notes, axis=0)) < SMOOTH_SPECTRUM):
                 self.db = level
+                self.learned = True
                 self.bands = np.mean(bands, axis=0)
                 return
 
@@ -223,7 +234,8 @@ class Noise:
 
     def threshold(self):
         """Return the volume above which something counts as sound."""
-        return max(QUIETEST_DB, self.db + ABOVE_NOISE_DB)
+        lowest = QUIETEST_DB if self.learned else UNKNOWN_DB
+        return max(lowest, self.faint_db, self.db + ABOVE_NOISE_DB)
 
     def without(self, power):
         """Return power, or an array of powers, with the noise subtracted."""
@@ -381,6 +393,9 @@ class Interpreter:
                               and not self.level.held
                               and self.level.update(db, elapsed))
         full_db = self.level.full_db()
+        if self.level.held:
+            self.noise.faint_db = full_db - FAINT_DB
+        full_db -= MUSIC_BOOST_DB * self.weights["music"]
         self.reactor.swell.full_db = full_db
         self.reactor.energy_meter.loudest = full_db - 6  # as in react.Energy
         _, intensity = self.reactor.update(power, bass, elapsed)
@@ -393,7 +408,7 @@ class Interpreter:
                 self.follow_tone("quiet", pitch_ramp(tone, SOUND_HZ), elapsed)
         self.follow_beat(elapsed)
         self.follow_color(active, intensity, elapsed)
-        return intensity
+        return intensity ** (1 + (MUSIC_CONTRAST - 1) * self.weights["music"])
 
     def follow_tone(self, scene, position, elapsed):
         if self.toned[scene]:
@@ -413,6 +428,8 @@ class Interpreter:
         self.silent = 0.0 if active else self.silent + elapsed
         # Small sounds in a quiet room get their color just for being there.
         goal = 1.0 if self.scene == "quiet" else intensity
+        if self.scene == "music":
+            goal **= MUSIC_COLOR
         if active and goal > self.color:
             seconds = COLOR_RISE_SECONDS
         elif active:
@@ -422,6 +439,13 @@ class Interpreter:
         else:
             return  # a pause: hold the color
         self.color += (goal - self.color) * react.share(elapsed, seconds)
+
+    def darkening(self):
+        """Return what to multiply the minimum brightness by, from 0 to 1.
+
+        The lows get darker only while music plays, so silence keeps its light.
+        """
+        return 1 - MUSIC_DARKER * self.weights["music"] * self.color
 
     def rgb(self, palettes, white):
         """Blend the scenes' colors, each mixed with white."""
@@ -467,8 +491,8 @@ def parse_args(argv=None):
                              f"the first {MEASURE_SECONDS} seconds of speaking "
                              "or music, then holds)")
     parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
-                        help="brightness during silence (default: 35%% of "
-                             "--brightness)")
+                        help="lowest brightness (default: 35%% of --brightness "
+                             "in silence, and darker between beats in music)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         default=100, metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
@@ -488,6 +512,7 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if not any(args.white):
         parser.error("--white can't be black")
+    args.steady_min = args.min is not None
     if args.min is None:
         args.min = args.brightness * 0.35
     if args.min > args.brightness:
@@ -524,7 +549,10 @@ def run(args, sounddevice):
         intensity = interpreter.update(power, bass, listener.take_sound(),
                                        now - previous)
         previous = now
-        brightness = args.min + (args.brightness - args.min) * intensity
+        lowest = args.min
+        if not args.steady_min:
+            lowest *= interpreter.darkening()
+        brightness = lowest + (args.brightness - lowest) * intensity
 
         if (not warned and not listener.heard_anything
                 and now - started > music.SILENCE_WARNING_SECONDS):

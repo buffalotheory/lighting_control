@@ -9,6 +9,9 @@ using an Enttec Open DMX USB adapter.
   brightness swells gently with the sound.
 - `react.py` is lively: colors change faster as the music gets louder and busier,
   and each beat pushes them on.
+- `interpret.py` (experimental) goes by what it hears: white in silence, brighter
+  and more colored when louder, with separate palettes for speaking, music and
+  quiet.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -20,6 +23,7 @@ Quick start, once set up:
 python light.py red -t 5      # check that the light responds
 python flow.py forest         # relax
 python react.py               # party
+python interpret.py           # present, or see what it makes of a sound
 ```
 
 Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
@@ -39,8 +43,8 @@ calls for a 120 ohm terminator in the last light's DMX OUT.
 
 ### Software
 
-Requires Python 3.9 or later and pyserial. `music.py`, `flow.py` and `react.py`
-also need sounddevice and numpy.
+Requires Python 3.9 or later and pyserial. All scripts except `light.py` also
+need sounddevice and numpy.
 
 #### macOS
 
@@ -216,6 +220,83 @@ While running, it shows the volume, the energy, `BEAT` when it hears one, and th
 brightness. The settings for color movement, energy and beat detection are at the
 top of `react.py`.
 
+## interpret.py
+
+This script is experimental, and its settings may still change.
+
+```
+python interpret.py
+python interpret.py --scene speaking
+python interpret.py --music aurora --speaking forest
+```
+
+The other scripts move through their colors with time. Here everything comes from
+the sound, so similar sound gives similar light:
+
+- **Loudness** sets the brightness and the amount of color. Silence is white at a
+  low brightness; loud sound is bright and fully colored.
+- **Tone** sets the hue: low, dark sound is at the start of the palette, and high,
+  bright sound at its end. For speaking, it is the pitch of the voice, so
+  different voices can get different colors. In music, beats also push the hue.
+- **Music** gets a more dramatic response than speaking: brighter peaks, darker
+  dips between beats and stronger color.
+- **Pauses** of up to 2 seconds keep their color. After that, the light drifts to
+  white over about 5 seconds.
+
+### Scenes
+
+| Scene | Recognized by | Built-in palette, from low to high tones |
+|---|---|---|
+| `speaking` | Many short gaps, no steady beat | amber, rose, violet |
+| `music` | A steady beat, or few gaps | red, orange, lime, green, cyan, blue, violet |
+| `quiet` | Silence, or occasional small sounds | teal, light blue, blue (at most half colored) |
+
+It starts in `quiet`, and takes about 3 seconds to recognize speech or music.
+Changing between those two takes longer, and the palettes fade from one to the
+other. It returns to `quiet` after about 20 seconds of silence. To record a video
+without unexpected changes, stay in one scene with `--scene speaking`.
+
+### Level
+
+The script measures the first 8 seconds of speech or music, and then holds that
+level, so that the response stays the same. It prints the result as a
+sensitivity, such as `-s 42`. Give that number next time to skip the measurement
+and get the same response. Restart the script, or use another `-s`, when moving
+to much louder or quieter sound.
+
+Music can be very soft, as long as it is clearly louder than the room. If the
+response is too weak, raise the printed number by 5-10. If the brightness stays
+near 100%, lower it. This suits soft music in a quiet room:
+
+```
+python interpret.py --scene music --min 5
+```
+
+### Background noise
+
+Steady noise, such as a fan, is learned and subtracted, so it affects neither the
+brightness nor the color. This takes 2 seconds of steady noise, or a pause of half
+a second while someone is speaking. Start with 2-3 seconds of silence; until the
+noise is learned, a fan may tint the light. Other steady, noise-like sound, such
+as rain or the sea, is treated the same way.
+
+### Options
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
+| `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
+| `--white` | Color during silence, as for `light.py` | warm |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, then held |
+| `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
+| `--balance` | See Color balance below | 70,45,100 |
+| `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
+
+While running, it shows the volume and the learned noise, the scene, the tone as a
+position in the palette, the amount of color, and the brightness. The built-in
+palettes and all other settings are at the top of `interpret.py`; those starting
+with `MUSIC_` control the drama.
+
 ## Palettes
 
 | Name | Colors |
@@ -240,6 +321,7 @@ Saved as `sunset.txt` beside the scripts, it can be used by name:
 ```
 python flow.py --palette sunset
 python react.py sunset
+python interpret.py --speaking sunset
 ```
 
 - A comment needs a space after the `#`, so that `#FF1428` is read as a color.
@@ -247,6 +329,11 @@ python react.py sunset
   be used.
 - Each color gets an equal share of the palette. List a color twice in a row to
   hold it longer.
+- For `interpret.py`, list the colors from low to high tones. The other scripts
+  go around the list in a loop, so there only the sequence matters.
+- In `interpret.py`, a pure red, green or blue makes the whole light dimmer,
+  because all colors, including white, are matched to the weakest one.
+  `--music spectrum` does this too; the built-in music palette avoids it.
 
 ## Color balance
 
@@ -258,7 +345,7 @@ number for any color that stands out:
 python flow.py --min 100 --cycle 15 --balance 70,35,100
 ```
 
-To keep your values for both scripts, set them as `BALANCE` at the top of
+To keep your values for all the scripts, set them as `BALANCE` at the top of
 `flow.py`.
 
 ## Channels
