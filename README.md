@@ -229,6 +229,7 @@ python interpret.py
 python interpret.py quiet-speaking
 python interpret.py quiet-music --vivid 1.5
 python interpret.py psychedelic
+python interpret.py psychedelic --intensity 2
 python interpret.py --music aurora --speaking forest
 ```
 
@@ -297,15 +298,36 @@ without unexpected changes, stay in one scene with `--scene speaking`.
 
 ### Level
 
-The script measures the first 8 seconds of speech or music, and then holds that
-level, so that the response stays the same. It prints the result as a
-sensitivity, such as `-s 42`. Give that number next time to skip the measurement
-and get the same response. Restart the script, or use another `-s`, when moving
-to much louder or quieter sound.
+The script measures how loud the first 8 seconds of speech or music are, and then
+holds that level, so that the response stays the same.
+
+- **Speaking:** the level is held until you restart the script.
+- **Music:** it is measured again after 2 seconds of silence, such as between
+  songs, or when the music stays well above the old level for about 4 seconds.
+
+Each time, it prints the result as a sensitivity, such as `-s 42`. Give that number
+to skip the measuring and get the same response next time. Leave `-s` out when
+playing different songs, because it fixes the level for all of them.
 
 Music can be very soft, as long as it is clearly louder than the room. If the
 response is too weak, raise the printed number by 5-10. If the brightness stays
-near 100%, lower it.
+near 100%, lower it, or try a higher `--intensity`.
+
+### Intensity
+
+`--intensity` makes the changes within a song bigger, instead of making everything
+brighter. Above 1, it also finds beats that are buried in dense music, for presets
+where new sounds move the hue (`psychedelic`).
+
+| Value | Suits |
+|---|---|
+| 0.5 | A calmer light |
+| 1 | Most music (default) |
+| 2 | Intense, dense music |
+| 3 | The strongest response (maximum) |
+
+It works with every preset, and the limit on hue jumps in `psychedelic` still
+applies.
 
 ### Background noise
 
@@ -323,8 +345,9 @@ as rain or the sea, is treated the same way.
 | `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
 | `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
 | `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
+| `--intensity` | How strongly the light follows changes and beats, up to 3 | 1 |
 | `--white` | Color during silence, as for `light.py` | warm |
-| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, then held |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, see Level above |
 | `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
 | `--balance` | See Color balance below | 70,45,100 |
 | `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |

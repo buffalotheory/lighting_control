@@ -62,6 +62,8 @@ BEAT_LEAN_SECONDS = 0.25     # how quickly that push fades
 # --- Hue kicks: only for presets with hue_kick ------------------------------
 KICK_DB = 5                  # a sound this far above the recent average is new
 KICK_AVERAGE_SECONDS = 0.5
+KICK_CHANGE = 2.4            # with --intensity above 1, so is a change in tone this
+                             # many times the usual, divided by the intensity
 # Keep this above 0.33: more than 3 strong color changes a second can trigger
 # seizures in people with photosensitive epilepsy.
 KICK_GAP_SECONDS = 0.35
@@ -78,6 +80,14 @@ MEASURE_SECONDS = 8          # amount of sound to measure
 VOICE_SECONDS = 0.1          # a pitch lasting this long is a voice, not a tap
 HEADROOM_DB = 3              # room left above normal peaks for emphasis
 STARTING_SENSITIVITY = 50    # used until the level has been measured
+
+LOUDER_SECONDS = 4           # louder than ever for this long: measure again
+NEW_SONG_SECONDS = 2         # music after a silence this long: measure again
+
+# --- Intensity: how --intensity enlarges changes ----------------------------
+MOST_INTENSITY = 3
+USUAL_SECONDS = 5            # changes are relative to the average over this time
+INTENSE_ROOM_DB = 3          # lowers the average, leaving room for peaks
 
 # --- Extra drama for music ---------------------------------------------------
 MUSIC_BOOST_DB = 4           # brighter peaks: treat music as this much louder
@@ -283,14 +293,50 @@ class Noise:
         return 2 ** float((strengths * BAND_OCTAVES).sum() / total)
 
 
+class Swell(flow.Swell):
+    """A swell whose changes are enlarged by an intensity; 1 leaves it as is."""
+
+    def __init__(self, intensity):
+        super().__init__(STARTING_SENSITIVITY, react.SMOOTH_SECONDS[0])
+        self.strength = intensity
+        self.usual = None
+
+    def update(self, db, elapsed):
+        if db > self.full_db - flow.RANGE_DB:
+            if self.usual is None:
+                self.usual = db
+            self.usual += ((db - self.usual)
+                           * react.share(elapsed, USUAL_SECONDS))
+        if self.usual is not None:
+            db += (self.strength - 1) * (db - self.usual - INTENSE_ROOM_DB)
+        return super().update(db, elapsed)
+
+
 class Level:
     """Measures how loud the sound gets, then holds that level."""
 
     def __init__(self, sensitivity):
         self.sensitivity = sensitivity or STARTING_SENSITIVITY
-        self.held = sensitivity is not None
+        self.fixed = self.held = sensitivity is not None
+        self.power = 0.0
+        self.louder = 0.0
+        self.restart()
+
+    def restart(self):
+        """Measure again, using the old level until there is a new one."""
+        self.held = self.fixed
         self.heard = []
-        self.seconds = 0.0
+        self.seconds = self.louder = 0.0
+
+    def check(self, power, elapsed):
+        """Measure again if even the average is above the highest peaks so far."""
+        self.power += (power - self.power) * react.share(elapsed, 1)
+        if self.held and react.to_db(self.power) > self.full_db() - HEADROOM_DB:
+            self.louder += elapsed
+            if self.louder > LOUDER_SECONDS:
+                self.restart()
+        else:
+            self.louder = 0.0
 
     def update(self, db, elapsed):
         """Take in some sound; return True when the measurement is complete."""
@@ -389,15 +435,16 @@ class Interpreter:
 
     def __init__(self, sensitivity, scene=None, vivid=1, tap_boost=0,
                  beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST,
-                 quiet_color=MOST_COLOR["quiet"], hue_kick=0):
+                 quiet_color=MOST_COLOR["quiet"], hue_kick=0, intensity=1):
         self.vivid = vivid
         self.tap_boost = tap_boost
-        self.beat_lean = beat_lean
+        self.intensity = intensity
+        self.beat_lean = beat_lean * intensity
         self.music_contrast = music_contrast
         self.most_color = {**MOST_COLOR, "quiet": quiet_color}
-        self.hue_kick = hue_kick
+        self.hue_kick = hue_kick * math.sqrt(intensity)
         self.turn = self.turn_goal = 0.0  # trips around the palette
-        self.recent_power = 0.0
+        self.recent_power = self.recent_onset = 0.0
         self.since_kick = KICK_GAP_SECONDS
         self.voice_run = 0.0
         self.voiceless = math.inf  # seconds since a voice was heard
@@ -410,6 +457,7 @@ class Interpreter:
         self.just_measured = False
         # Brightness is react.py's, so it swells and fades in the same way.
         self.reactor = react.Reactor(STARTING_SENSITIVITY, 1)
+        self.reactor.swell = Swell(intensity)
         self.tones = {name: 0.5 for name in SCENES}
         self.toned = dict.fromkeys(SCENES, False)
         self.lean = self.lean_goal = 0.0
@@ -445,6 +493,10 @@ class Interpreter:
                                     - self.weights[name])
                                    * react.share(elapsed, SCENE_FADE_SECONDS))
 
+        if self.scene == "music":
+            if self.level.held and self.silent > NEW_SONG_SECONDS:
+                self.level.restart()
+            self.level.check(power, elapsed)
         # Tapping doesn't count towards the level of someone's voice.
         self.just_measured = (active and self.scene != "quiet"
                               and (has_voice or self.scene == "music")
@@ -453,8 +505,8 @@ class Interpreter:
         full_db = self.level.full_db()
         if tapping:
             full_db -= self.tap_boost
-        if self.level.held:
-            self.noise.faint_db = full_db - FAINT_DB
+        self.noise.faint_db = (full_db - FAINT_DB if self.level.held
+                               else music.SILENCE_DB)
         full_db -= MUSIC_BOOST_DB * self.weights["music"]
         self.reactor.swell.full_db = full_db
         self.reactor.energy_meter.loudest = full_db - 6  # as in react.Energy
@@ -470,7 +522,7 @@ class Interpreter:
                     self.follow_tone("speaking", pitch_ramp(tone, SOUND_HZ),
                                      elapsed)
         self.follow_beat(elapsed)
-        self.follow_kicks(active, power, elapsed)
+        self.follow_kicks(active, power, onset, elapsed)
         # Tapping is over before the light has swelled, so let its color rise too.
         rising = tapping and intensity > self.color
         self.follow_color(active or rising, intensity, elapsed)
@@ -490,10 +542,15 @@ class Interpreter:
         self.lean += ((self.lean_goal - self.lean)
                       * react.share(elapsed, react.GLIDE_SECONDS))
 
-    def follow_kicks(self, active, power, elapsed):
+    def follow_kicks(self, active, power, onset, elapsed):
         """Move the hue on whenever a new sound stands out."""
         self.since_kick += elapsed
-        stands_out = power > self.recent_power * 10 ** (KICK_DB / 10)
+        stands_out = power > self.recent_power * 10 ** (KICK_DB / self.intensity / 10)
+        if self.intensity > 1:  # find beats that are buried in dense music
+            stands_out |= onset > self.recent_onset * (
+                1 + KICK_CHANGE / self.intensity)
+        self.recent_onset += ((onset - self.recent_onset)
+                              * react.share(elapsed, react.BASS_AVERAGE_SECONDS))
         if (active and self.since_kick >= KICK_GAP_SECONDS
                 and (stands_out or self.reactor.beat)):
             self.turn_goal += self.hue_kick
@@ -555,6 +612,13 @@ def show_meter(interpreter, db, brightness):
           f"bright {brightness:3.0f}% ", end="", flush=True)
 
 
+def parse_intensity(text):
+    value = light.parse_seconds(text)
+    if value > MOST_INTENSITY:
+        raise argparse.ArgumentTypeError(f"must be at most {MOST_INTENSITY}")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Color a DMX light by interpreting sound: white in silence, "
@@ -568,6 +632,11 @@ def parse_args(argv=None):
     parser.add_argument("--vivid", type=light.parse_seconds, metavar="FACTOR",
                         help="how readily the light takes on color; 3 is much "
                              "more than 1 (default: 1)")
+    parser.add_argument("--intensity", type=parse_intensity, default=1,
+                        metavar="FACTOR",
+                        help="how strongly the light follows changes and beats, "
+                             f"up to {MOST_INTENSITY}; 2 suits intense music, 0.5 "
+                             "is calmer (default: 1)")
     parser.add_argument("--scene", choices=("auto", *SCENES),
                         help="stay in one scene (default: auto, which chooses)")
     for name in SCENES:
@@ -642,7 +711,8 @@ def make_interpreter(args):
     return Interpreter(args.sensitivity,
                        None if args.scene == "auto" else args.scene,
                        args.vivid, args.tap_boost, args.beat_lean,
-                       args.music_contrast, args.quiet_color, args.hue_kick)
+                       args.music_contrast, args.quiet_color, args.hue_kick,
+                       args.intensity)
 
 
 def run(args, sounddevice):
