@@ -18,6 +18,19 @@ import light
 import music
 import react
 
+# --- Presets ----------------------------------------------------------------
+# Used for any option not given on the command line. Besides the names of options,
+# a preset can set tap_boost (dB added to sounds that aren't a voice, such as
+# tapping, once nobody has spoken for a second), beat_lean and music_contrast.
+PRESETS = {
+    "quiet-speaking": {
+        "scene": "speaking", "vivid": 3, "min": 25, "tap_boost": 15,
+        # Orange-red, rose, magenta, violet: far from white, even at the low end.
+        "speaking": ["FF3200", "FF0050", "FF00C8", "7800FF"]},
+    "quiet-music": {
+        "scene": "music", "vivid": 3, "beat_lean": 0.25},
+}
+
 # --- Palettes ---------------------------------------------------------------
 # Listed from low, dark tones to high, bright ones. Pure red, green or blue would
 # dim everything else, because all colors are matched to the weakest one.
@@ -45,6 +58,7 @@ WHITEN_SECONDS = 2           # then fades; about 5 s until it is nearly white
 
 # --- Level: measured once, then held ----------------------------------------
 MEASURE_SECONDS = 8          # amount of sound to measure
+VOICE_SECONDS = 0.1          # a pitch lasting this long is a voice, not a tap
 HEADROOM_DB = 3              # room left above normal peaks for emphasis
 STARTING_SENSITIVITY = 50    # used until the level has been measured
 
@@ -356,7 +370,14 @@ class SceneFinder:
 class Interpreter:
     """Turns sound into scenes, a hue, an amount of color and a brightness."""
 
-    def __init__(self, sensitivity, scene=None):
+    def __init__(self, sensitivity, scene=None, vivid=1, tap_boost=0,
+                 beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST):
+        self.vivid = vivid
+        self.tap_boost = tap_boost
+        self.beat_lean = beat_lean
+        self.music_contrast = music_contrast
+        self.voice_run = 0.0
+        self.voiceless = math.inf  # seconds since a voice was heard
         self.locked = scene
         self.scene = scene or "quiet"
         self.weights = {name: float(name == self.scene) for name in SCENES}
@@ -379,8 +400,20 @@ class Interpreter:
         found = self.finder.update(db, voiced, onset, elapsed)
         self.scene = self.locked or found
         active = db > self.noise.threshold()
-        # From here on, only what is heard over the noise matters.
-        power = float(self.noise.without(power)) if db > self.noise.db + 3 else 0.0
+        has_pitch = (active and voiced > 0.6
+                     and VOICE_HZ[0] / 1.2 < pitch < VOICE_HZ[1] * 1.4)
+        self.voice_run = self.voice_run + elapsed if has_pitch else 0.0
+        self.voiceless = (0.0 if self.voice_run >= VOICE_SECONDS
+                          else self.voiceless + elapsed)
+        has_voice = self.voiceless < 1
+        tapping = (self.tap_boost and self.scene == "speaking"
+                   and not has_voice
+                   and self.noise.learned)  # or it would boost a fan too
+
+        # From here on, only what is heard over the noise matters. The boost for
+        # tapping would amplify the noise's own ups and downs, so it's stricter.
+        audible = active if tapping else db > self.noise.db + 3
+        power = float(self.noise.without(power)) if audible else 0.0
         db = react.to_db(power)
         tone = self.noise.tone(bands)
 
@@ -389,10 +422,14 @@ class Interpreter:
                                     - self.weights[name])
                                    * react.share(elapsed, SCENE_FADE_SECONDS))
 
+        # Tapping doesn't count towards the level of someone's voice.
         self.just_measured = (active and self.scene != "quiet"
+                              and (has_voice or self.scene == "music")
                               and not self.level.held
                               and self.level.update(db, elapsed))
         full_db = self.level.full_db()
+        if tapping:
+            full_db -= self.tap_boost
         if self.level.held:
             self.noise.faint_db = full_db - FAINT_DB
         full_db -= MUSIC_BOOST_DB * self.weights["music"]
@@ -401,14 +438,19 @@ class Interpreter:
         _, intensity = self.reactor.update(power, bass, elapsed)
 
         if active:
-            if voiced > 0.6 and VOICE_HZ[0] / 1.2 < pitch < VOICE_HZ[1] * 1.4:
+            if has_pitch and not tapping:
                 self.follow_tone("speaking", pitch_ramp(pitch, VOICE_HZ), elapsed)
             if tone:
                 self.follow_tone("music", pitch_ramp(tone, SOUND_HZ), elapsed)
                 self.follow_tone("quiet", pitch_ramp(tone, SOUND_HZ), elapsed)
+                if tapping:
+                    self.follow_tone("speaking", pitch_ramp(tone, SOUND_HZ),
+                                     elapsed)
         self.follow_beat(elapsed)
-        self.follow_color(active, intensity, elapsed)
-        return intensity ** (1 + (MUSIC_CONTRAST - 1) * self.weights["music"])
+        # Tapping is over before the light has swelled, so let its color rise too.
+        rising = tapping and intensity > self.color
+        self.follow_color(active or rising, intensity, elapsed)
+        return intensity ** (1 + (self.music_contrast - 1) * self.weights["music"])
 
     def follow_tone(self, scene, position, elapsed):
         if self.toned[scene]:
@@ -445,7 +487,11 @@ class Interpreter:
 
         The lows get darker only while music plays, so silence keeps its light.
         """
-        return 1 - MUSIC_DARKER * self.weights["music"] * self.color
+        return 1 - MUSIC_DARKER * self.weights["music"] * self.shown_color("music")
+
+    def shown_color(self, scene):
+        """Return the amount of color, 0-1, that a scene shows."""
+        return (1 - (1 - self.color) ** self.vivid) * MOST_COLOR[scene]
 
     def rgb(self, palettes, white):
         """Blend the scenes' colors, each mixed with white."""
@@ -453,9 +499,9 @@ class Interpreter:
         for name, weight in self.weights.items():
             position = self.tones[name]
             if name == "music":
-                position = min(1, position + self.lean * BEAT_LEAN)
+                position = min(1, position + self.lean * self.beat_lean)
             color = mix(white, gradient_at(position, palettes[name]),
-                        self.color * MOST_COLOR[name])
+                        self.shown_color(name))
             blend = tuple(a + b * weight for a, b in zip(blend, color))
         return blend
 
@@ -465,7 +511,7 @@ def show_meter(interpreter, db, brightness):
     tone = "-" * place + "O" + "-" * (METER_WIDTH - 1 - place)
     print(f"\r{db:4.0f} dB (noise {max(-99, interpreter.noise.db):3.0f})  "
           f"{interpreter.scene:<8}  tone [{tone}]  "
-          f"color {interpreter.color * MOST_COLOR[interpreter.scene]:4.0%}  "
+          f"color {interpreter.shown_color(interpreter.scene):4.0%}  "
           f"bright {brightness:3.0f}% ", end="", flush=True)
 
 
@@ -474,7 +520,13 @@ def parse_args(argv=None):
         description="Color a DMX light by interpreting sound: white in silence, "
                     "brighter and more colored when louder, with a palette each "
                     "for speaking, music and quiet.")
-    parser.add_argument("--scene", choices=("auto", *SCENES), default="auto",
+    parser.add_argument("preset", nargs="?", choices=PRESETS, metavar="PRESET",
+                        help="preset for the options below, which can still be "
+                             f"changed: {', '.join(PRESETS)}")
+    parser.add_argument("--vivid", type=light.parse_seconds, metavar="FACTOR",
+                        help="how readily the light takes on color; 3 is much "
+                             "more than 1 (default: 1)")
+    parser.add_argument("--scene", choices=("auto", *SCENES),
                         help="stay in one scene (default: auto, which chooses)")
     for name in SCENES:
         parser.add_argument(f"--{name}", type=react.parse_colors,
@@ -510,6 +562,16 @@ def parse_args(argv=None):
                         metavar="SECONDS",
                         help="stop after this long (default: run until Ctrl-C)")
     args = parser.parse_args(argv)
+    preset = {"scene": "auto", "vivid": 1, "tap_boost": 0,
+              "beat_lean": BEAT_LEAN, "music_contrast": MUSIC_CONTRAST,
+              **PALETTES, **PRESETS.get(args.preset, {})}
+    if "min" in preset:  # keep the preset's room for swells
+        preset["min"] *= args.brightness / 100
+    for option, value in preset.items():
+        if getattr(args, option, None) is None:
+            if option in PALETTES:
+                value = [light.parse_color(color) for color in value]
+            setattr(args, option, value)
     if not any(args.white):
         parser.error("--white can't be black")
     args.steady_min = args.min is not None
@@ -522,9 +584,7 @@ def parse_args(argv=None):
 
 def match_colors(args):
     """Return ({scene: colors}, white), all looking equally bright."""
-    chosen = {name: getattr(args, name)
-              or [light.parse_color(color) for color in PALETTES[name]]
-              for name in SCENES}
+    chosen = {name: getattr(args, name) for name in SCENES}
     white, *rest = flow.even_out([args.white, *sum(chosen.values(), [])],
                                  args.balance)
     palettes = {}
@@ -533,11 +593,17 @@ def match_colors(args):
     return palettes, white
 
 
+def make_interpreter(args):
+    return Interpreter(args.sensitivity,
+                       None if args.scene == "auto" else args.scene,
+                       args.vivid, args.tap_boost, args.beat_lean,
+                       args.music_contrast)
+
+
 def run(args, sounddevice):
     palettes, white = match_colors(args)
     listener = Listener()
-    interpreter = Interpreter(args.sensitivity,
-                              None if args.scene == "auto" else args.scene)
+    interpreter = make_interpreter(args)
     meter = sys.stdout.isatty()
     started = previous = time.monotonic()
     warned = False

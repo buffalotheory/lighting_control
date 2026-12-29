@@ -226,7 +226,8 @@ This script is experimental, and its settings may still change.
 
 ```
 python interpret.py
-python interpret.py --scene speaking
+python interpret.py quiet-speaking
+python interpret.py quiet-music --vivid 1.5
 python interpret.py --music aurora --speaking forest
 ```
 
@@ -242,6 +243,27 @@ the sound, so similar sound gives similar light:
   dips between beats and stronger color.
 - **Pauses** of up to 2 seconds keep their color. After that, the light drifts to
   white over about 5 seconds.
+
+### Presets
+
+A preset sets several options at once. Any option you give as well takes priority.
+Both of these are for a quiet room, where a fan may be running, and give stronger
+color than usual.
+
+| | `quiet-speaking` | `quiet-music` |
+|---|---|---|
+| For | Speaking and tapping | Soft music |
+| `--scene` | speaking | music |
+| `--vivid` | 3 | 3 |
+| `--min` | 25, scaled down with `-b` | as without a preset |
+| Palette | orange-red, rose, magenta, violet | built in |
+| Also | Responds to tapping | Beats push the hue further |
+
+Tapping is much softer than a voice. In `quiet-speaking`, once nobody has spoken
+for a second, other sounds therefore count as 15 dB louder.
+
+To change or add presets, edit `PRESETS` at the top of `interpret.py`. If taps are
+too weak or too strong there, change `tap_boost`.
 
 ### Scenes
 
@@ -266,11 +288,7 @@ to much louder or quieter sound.
 
 Music can be very soft, as long as it is clearly louder than the room. If the
 response is too weak, raise the printed number by 5-10. If the brightness stays
-near 100%, lower it. This suits soft music in a quiet room:
-
-```
-python interpret.py --scene music --min 5
-```
+near 100%, lower it.
 
 ### Background noise
 
@@ -282,10 +300,12 @@ as rain or the sea, is treated the same way.
 
 ### Options
 
-| Option | Meaning | Default |
+| Option | Meaning | Default without a preset |
 |---|---|---|
+| `PRESET` | `quiet-speaking` or `quiet-music` | none |
 | `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
 | `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
+| `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
 | `--white` | Color during silence, as for `light.py` | warm |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, then held |
 | `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
@@ -296,6 +316,9 @@ While running, it shows the volume and the learned noise, the scene, the tone as
 position in the palette, the amount of color, and the brightness. The built-in
 palettes and all other settings are at the top of `interpret.py`; those starting
 with `MUSIC_` control the drama.
+
+A higher `--vivid` colors soft sound more strongly, but also makes the light take
+longer to turn white in a pause. Silence is white at any setting.
 
 ## Palettes
 
