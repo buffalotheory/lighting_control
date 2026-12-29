@@ -33,7 +33,7 @@ PRESETS = {
         "scene": "music", "vivid": 3, "beat_lean": 0.25},
     "psychedelic": {
         "vivid": 5, "min": 15, "tap_boost": 15, "quiet_color": 1,
-        "hue_kick": 0.15, "white": "7800FF",
+        "hue_kick": 0.15, "beat": 0.4, "white": "7800FF",
         "speaking": ["FF00C8", "FF3200", "FF8C00", "FF0050", "7800FF"],
         "music": ["FF0050", "FF6E00", "C8FF00", "00FF64", "00C8FF", "5A28FF",
                   "FF00DC"],
@@ -88,6 +88,17 @@ NEW_SONG_SECONDS = 2         # music after a silence this long: measure again
 MOST_INTENSITY = 3
 USUAL_SECONDS = 5            # changes are relative to the average over this time
 INTENSE_ROOM_DB = 3          # lowers the average, leaving room for peaks
+SWING_DB = 4                 # smaller swings are enlarged towards this
+MOST_GAIN = 6                # but by no more than this
+
+# --- Following a regular beat -----------------------------------------------
+TEMPO_SECONDS = 8            # length of sound used to find the tempo
+PULSE_PERIODS = (0.34, 1.0)   # 176 to 60 beats a minute; faster ones are halved
+USUAL_PERIOD = 0.5           # between equally good tempos, prefer near this
+REGULAR = (0.12, 0.3)        # regularity that counts as none, and as certain
+EARLY_SECONDS = 0.2          # start each pulse early, so its peak is on the beat
+PULSE_RISE_SECONDS = 0.12    # time from the start of a pulse to its peak
+SURE_BEAT = 0.5              # certainty above which the beat moves the hue
 
 # --- Extra drama for music ---------------------------------------------------
 MUSIC_BOOST_DB = 4           # brighter peaks: treat music as this much louder
@@ -105,6 +116,10 @@ STEADY_DB = 1.5              # loudness varying less than this may be noise
 SMOOTH_SPECTRUM = 0.8        # up to this it's noise; notes have sharper peaks
 NOISE_SECONDS = 2            # how long it must be steady
 PAUSE_NOISE_SECONDS = 0.5    # the same, during a pause in other sound
+STILL_SPECTRUM = 0.3         # up to this it's noise; music's spectrum changes more
+STILL_SECONDS = 4            # length of sound used to judge that
+LOUDER_NOISE_SECONDS = 5     # and it must last this long before noise is raised
+EXCESS_DB = 2.5              # faint sound: bands above their noise by this average
 NOISE_FALL_SECONDS = 0.5     # how quickly it's forgotten when it gets quieter
 NOISE_MARGIN = 1.3           # subtract a little extra, since noise fluctuates
 
@@ -157,6 +172,7 @@ class Listener(react.Listener):
 
     def __init__(self):
         super().__init__()
+        self.blocks = []
         self.sound = (self.numpy.zeros(len(BAND_OCTAVES)), None, 0.0, 0.0)
         self.onset = 0.0
         self.bands = None
@@ -190,6 +206,7 @@ class Listener(react.Listener):
         with self.lock:
             self.sound = (bands, power[self.note_bins], pitch, voiced)
             self.onset = max(self.onset, onset)
+            self.blocks = self.blocks[-20:] + [(bands, frames / self.rate)]
 
     def find_pitch(self, shaped):
         """Return the pitch in Hz, and 0-1 for how clearly it is a pitch."""
@@ -210,6 +227,12 @@ class Listener(react.Listener):
         lag = peaks[match[peaks] >= 0.85 * best][0]
         return self.rate / float(lag), min(1.0, float(best))
 
+    def take_blocks(self):
+        """Return every (bands, seconds) block of sound since the last call."""
+        with self.lock:
+            blocks, self.blocks = self.blocks, []
+            return blocks
+
     def take_sound(self):
         """Return (bands, notes, pitch, voiced, onset) since the last call."""
         with self.lock:
@@ -225,6 +248,8 @@ class Noise:
         self.numpy = numpy
         self.db = music.SILENCE_DB
         self.learned = False
+        self.still = self.wrong = 0.0
+        self.recent_bands = numpy.zeros(len(BAND_OCTAVES))
         self.faint_db = music.SILENCE_DB  # set once the level is known
         self.bands = numpy.zeros(len(BAND_OCTAVES))
         self.moments = collections.deque()
@@ -234,6 +259,9 @@ class Noise:
         self.clock += elapsed
         if notes is not None:
             self.moments.append((self.clock, db, bands, notes))
+        if self.learned:
+            self.recent_bands += ((bands - self.recent_bands)
+                                  * react.share(elapsed, 0.3))
         while self.moments and self.moments[0][0] < self.clock - JUDGE_SECONDS:
             self.moments.popleft()
         if db < self.db:
@@ -241,6 +269,7 @@ class Noise:
             self.db += change
             self.bands = self.bands * 10 ** (change / 10)
         if self.moments and self.clock - self.checked >= JUDGE_EVERY_SECONDS:
+            self.watch(self.clock - self.checked)
             self.checked = self.clock
             self.learn()
 
@@ -258,13 +287,45 @@ class Noise:
             _, db, bands, notes = zip(*lately)
             level = float(np.mean(db))
             is_pause = level < average - GAP_DB
-            if ((seconds == NOISE_SECONDS or is_pause)
-                    and np.convolve(db, np.full(5, 0.2), "valid").std() < STEADY_DB
+            if not (np.convolve(db, np.full(5, 0.2), "valid").std() < STEADY_DB
                     and self.sharpness(np.mean(notes, axis=0)) < SMOOTH_SPECTRUM):
+                continue
+            louder = self.learned and level > self.db + 1.5
+            if is_pause or (seconds == NOISE_SECONDS
+                            and (not louder
+                                 or self.still >= LOUDER_NOISE_SECONDS)):
                 self.db = level
-                self.learned = True
                 self.bands = np.mean(bands, axis=0)
+                self.learned = True
                 return
+
+    def watch(self, elapsed):
+        """Keep track of how long the spectrum has stayed the same."""
+        np = self.numpy
+        notes = [moment[3] for moment in self.moments
+                 if moment[0] > self.clock - STILL_SECONDS]
+        if self.clock - self.moments[0][0] < STILL_SECONDS or len(notes) < 60:
+            return
+        parts = [np.log(np.mean(part, axis=0) + 1e-12)
+                 for part in np.array_split(np.array(notes), 8)]
+        change = float(np.sqrt(np.var(parts, axis=0).mean()))
+        self.change = change
+        self.still = self.still + elapsed if change < STILL_SPECTRUM else 0.0
+        # What was learned as noise turns out to be music: start over.
+        level = np.mean([moment[1] for moment in self.moments])
+        wrong = self.learned and change > 1.2 * STILL_SPECTRUM and level < self.db + 2
+        self.wrong = self.wrong + elapsed if wrong else 0.0
+        if self.wrong > STILL_SECONDS:
+            self.db, self.learned, self.wrong = music.SILENCE_DB, False, 0.0
+            self.bands = self.bands * 0
+
+    def excess(self):
+        """Return how far the bands are above their noise on average, in dB."""
+        if not self.learned:
+            return 0.0
+        np = self.numpy
+        return float(10 * np.log10((self.recent_bands + 1e-9)
+                                   / (self.bands + 1e-9)).mean())
 
     def sharpness(self, spectrum):
         """Return how far a spectrum's peaks stand out from their surroundings."""
@@ -293,6 +354,125 @@ class Noise:
         return 2 ** float((strengths * BAND_OCTAVES).sum() / total)
 
 
+class Pulse:
+    """Finds a regular beat, and predicts where in it the present moment is."""
+
+    def __init__(self, numpy):
+        self.numpy = numpy
+        self.times = collections.deque(maxlen=600)
+        self.onsets = collections.deque(maxlen=600)
+        self.heights = collections.deque(maxlen=3)
+        self.clock = self.checked = 0.0
+        self.period = None
+        self.beat_time = 0.0       # when a recent beat happened
+        self.count = 0             # and its number
+        self.certainty = self.regular = 0.0
+
+    def hear(self, bands, noise, seconds):
+        """Take in the next block of sound."""
+        np = self.numpy
+        self.clock += seconds
+        heights = 10 * np.log10(bands + noise + 1e-9)
+        onset = 0.0
+        if self.heights:
+            rise = np.maximum(0, heights - np.max(self.heights, axis=0))
+            rise[:5] *= 2.5        # bass usually carries the beat
+            onset = float(rise.mean())
+        self.heights.append(heights)
+        self.times.append(self.clock)
+        self.onsets.append(min(onset, 12.0))
+        self.step = seconds
+        if self.clock - self.checked >= 0.5:
+            self.checked = self.clock
+            self.find()
+
+    def find(self):
+        np = self.numpy
+        count = int(TEMPO_SECONDS / self.step)
+        onsets = np.array(self.onsets)[-count:]
+        if len(onsets) < count // 2:
+            return
+        wide = int(0.4 / self.step) | 1
+        onsets = np.maximum(0, onsets - np.convolve(onsets, np.ones(wide) / wide,
+                                                    "same"))
+        onsets = np.convolve(onsets, [0.25, 0.5, 0.25], "same")
+        level = onsets - onsets.mean()
+        size = float((level ** 2).sum())
+        if size < 1e-6:
+            self.regular = 0.0
+            return
+        spectrum = np.fft.rfft(level, 2 * len(level))
+        same = np.fft.irfft(abs(spectrum) ** 2)[:len(level)]
+        same = same / size * len(level) / np.arange(len(level), 0, -1)
+        lags = np.arange(len(same)) * self.step
+
+        periods = PULSE_PERIODS[0] * 1.004 ** np.arange(
+            int(math.log(PULSE_PERIODS[1] / PULSE_PERIODS[0]) / math.log(1.004)))
+        score = sum(np.interp(k * periods, lags, same) for k in (1, 2, 3, 4)) / 4
+        liked = np.exp(-0.5 * (np.log2(periods / USUAL_PERIOD) / 0.9) ** 2)
+        if self.period:            # stay with a tempo unless another is better
+            liked = liked * (1 + 0.25 * (abs(periods / self.period - 1) < 0.03))
+        best = int((score * liked).argmax())
+        self.regular = float(score[best])
+        period = float(periods[best])
+
+        # Where in the period do the onsets fall?
+        times = np.array(self.times)[-count:]
+        angle = 2 * math.pi * times / period
+        recent = np.exp((times - self.clock) / 4)
+        places = np.arange(32) / 32 * period
+        fit = [float((onsets * recent * np.exp(
+            6 * (np.cos(angle - 2 * math.pi * place / period) - 1))).sum())
+            for place in places]
+        place = float(places[int(np.argmax(fit))])
+        latest = place + period * math.floor((self.clock - place) / period)
+        if self.period and abs(period / self.period - 1) < 0.03 \
+                and self.certainty > 0.3:
+            error = (latest - self.beat_time + period / 2) % period - period / 2
+            latest = latest - 0.6 * error if abs(error) < period / 4 else latest
+            period = self.period + 0.3 * (period - self.period)
+        if self.period:            # keep counting beats across corrections
+            self.count += round((latest - self.beat_time) / self.period)
+        self.period, self.beat_time = period, latest
+
+    def update(self, ahead, elapsed):
+        """Return (certainty 0-1, position 0-1 since the beat, beat number)."""
+        goal = min(1, max(0, (self.regular - REGULAR[0])
+                          / (REGULAR[1] - REGULAR[0]))) if self.period else 0
+        self.certainty += (goal - self.certainty) * (1 - math.exp(-elapsed / 1.0))
+        if not self.period:
+            return 0.0, 0.0, 0
+        beats = (self.clock + ahead - self.beat_time) / self.period
+        return self.certainty, beats % 1, self.count + math.floor(beats)
+
+
+class Movement:
+    """Follows changes in each band, enlarging them when they are small."""
+
+    def __init__(self, noise):
+        self.numpy = noise.numpy
+        self.noise = noise
+        self.usual = None
+        self.spread = SWING_DB ** 2
+
+    def update(self, bands, active, elapsed):
+        """Return how far the sound is above or below its recent average, in dB."""
+        np = self.numpy
+        clean = np.maximum(0, bands - NOISE_MARGIN * self.noise.bands)
+        heights = 10 * np.log10(clean + 0.5 * self.noise.bands + 1e-9)
+        if not active:
+            return 0.0
+        if self.usual is None:
+            self.usual = heights
+        # Bands that are mostly noise say little about the sound.
+        weights = clean / (clean + self.noise.bands + 1e-9) + 0.02
+        change = float(((heights - self.usual) * weights).sum() / weights.sum())
+        self.usual = self.usual + (heights - self.usual) * react.share(elapsed, 1.5)
+        self.spread += (change ** 2 - self.spread) * react.share(elapsed, 5)
+        gain = min(MOST_GAIN, max(1, SWING_DB / max(0.1, math.sqrt(self.spread))))
+        return change * gain
+
+
 class Swell(flow.Swell):
     """A swell whose changes are enlarged by an intensity; 1 leaves it as is."""
 
@@ -300,6 +480,7 @@ class Swell(flow.Swell):
         super().__init__(STARTING_SENSITIVITY, react.SMOOTH_SECONDS[0])
         self.strength = intensity
         self.usual = None
+        self.movement = 0.0
 
     def update(self, db, elapsed):
         if db > self.full_db - flow.RANGE_DB:
@@ -308,7 +489,8 @@ class Swell(flow.Swell):
             self.usual += ((db - self.usual)
                            * react.share(elapsed, USUAL_SECONDS))
         if self.usual is not None:
-            db += (self.strength - 1) * (db - self.usual - INTENSE_ROOM_DB)
+            db += (self.strength - 1) * (
+                max(db - self.usual, self.movement, key=abs) - INTENSE_ROOM_DB)
         return super().update(db, elapsed)
 
 
@@ -366,9 +548,9 @@ class SceneFinder:
         self.music = None      # 0 surely speaking, 1 surely music
         self.rhythm = self.gaps = 0.0
 
-    def update(self, db, voiced, onset, elapsed):
+    def update(self, db, voiced, onset, elapsed, faint):
         self.clock += elapsed
-        self.moments.append((self.clock, db, voiced > 0.6, onset))
+        self.moments.append((self.clock, db, voiced > 0.6, onset, faint))
         while self.moments[0][0] < self.clock - JUDGE_SECONDS:
             self.moments.popleft()
         if self.clock - self.judged >= JUDGE_EVERY_SECONDS:
@@ -378,8 +560,8 @@ class SceneFinder:
 
     def judge(self, elapsed):
         np = self.numpy
-        times, db, voiced, onset = np.array(self.moments, float).T
-        active = db > self.noise.threshold()
+        times, db, voiced, onset, faint = np.array(self.moments, float).T
+        active = (db > self.noise.threshold()) | (faint > 0)
         if active.mean() < 0.12:
             # The light is white in any pause. Changing scene only after a long
             # one means that carrying on starts with the right palette.
@@ -435,10 +617,12 @@ class Interpreter:
 
     def __init__(self, sensitivity, scene=None, vivid=1, tap_boost=0,
                  beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST,
-                 quiet_color=MOST_COLOR["quiet"], hue_kick=0, intensity=1):
+                 quiet_color=MOST_COLOR["quiet"], hue_kick=0, intensity=1,
+                 beat=0):
         self.vivid = vivid
         self.tap_boost = tap_boost
         self.intensity = intensity
+        self.beat_depth = min(0.85, beat * math.sqrt(intensity))
         self.beat_lean = beat_lean * intensity
         self.music_contrast = music_contrast
         self.most_color = {**MOST_COLOR, "quiet": quiet_color}
@@ -458,19 +642,26 @@ class Interpreter:
         # Brightness is react.py's, so it swells and fades in the same way.
         self.reactor = react.Reactor(STARTING_SENSITIVITY, 1)
         self.reactor.swell = Swell(intensity)
+        self.movement = Movement(self.noise)
+        self.pulse = Pulse(self.noise.numpy)
+        self.on_beat = False
+        self.beat_number = 0
+        self.steady_beat = 0.0
         self.tones = {name: 0.5 for name in SCENES}
         self.toned = dict.fromkeys(SCENES, False)
         self.lean = self.lean_goal = 0.0
         self.color = 0.0
         self.silent = PAUSE_SECONDS
 
-    def update(self, power, bass, sound, elapsed):
+    def update(self, power, bass, sound, elapsed, blocks=()):
         bands, notes, pitch, voiced, onset = sound
         db = react.to_db(power)
         self.noise.update(db, bands, notes, elapsed)
-        found = self.finder.update(db, voiced, onset, elapsed)
+        faint = (self.noise.excess() > EXCESS_DB
+                 and db > max(QUIETEST_DB, self.noise.faint_db))
+        found = self.finder.update(db, voiced, onset, elapsed, faint)
         self.scene = self.locked or found
-        active = db > self.noise.threshold()
+        active = faint or db > self.noise.threshold()
         has_pitch = (active and voiced > 0.6
                      and VOICE_HZ[0] / 1.2 < pitch < VOICE_HZ[1] * 1.4)
         self.voice_run = self.voice_run + elapsed if has_pitch else 0.0
@@ -483,7 +674,7 @@ class Interpreter:
 
         # From here on, only what is heard over the noise matters. The boost for
         # tapping would amplify the noise's own ups and downs, so it's stricter.
-        audible = active if tapping else db > self.noise.db + 3
+        audible = active if tapping else faint or db > self.noise.db + 3
         power = float(self.noise.without(power)) if audible else 0.0
         db = react.to_db(power)
         tone = self.noise.tone(bands)
@@ -510,6 +701,7 @@ class Interpreter:
         full_db -= MUSIC_BOOST_DB * self.weights["music"]
         self.reactor.swell.full_db = full_db
         self.reactor.energy_meter.loudest = full_db - 6  # as in react.Energy
+        self.reactor.swell.movement = self.movement.update(bands, active, elapsed)
         _, intensity = self.reactor.update(power, bass, elapsed)
 
         if active:
@@ -522,10 +714,14 @@ class Interpreter:
                     self.follow_tone("speaking", pitch_ramp(tone, SOUND_HZ),
                                      elapsed)
         self.follow_beat(elapsed)
+        depth, shape = self.follow_pulse(blocks, active, elapsed)
         self.follow_kicks(active, power, onset, elapsed)
         # Tapping is over before the light has swelled, so let its color rise too.
         rising = tapping and intensity > self.color
         self.follow_color(active or rising, intensity, elapsed)
+        # Darker between beats, and brighter on them.
+        intensity *= 1 - depth * (1 - shape)
+        intensity += depth * shape * (1 - intensity) / 2
         return intensity ** (1 + (self.music_contrast - 1) * self.weights["music"])
 
     def follow_tone(self, scene, position, elapsed):
@@ -542,6 +738,23 @@ class Interpreter:
         self.lean += ((self.lean_goal - self.lean)
                       * react.share(elapsed, react.GLIDE_SECONDS))
 
+    def follow_pulse(self, blocks, active, elapsed):
+        """Return how deep the beat's pulse is, and how far along it is, 0-1."""
+        for bands, seconds in blocks:
+            self.pulse.hear(bands, self.noise.bands, seconds)
+        certainty, place, number = self.pulse.update(EARLY_SECONDS, elapsed)
+        self.steady_beat = certainty * self.weights["music"] * active
+        self.on_beat = number > self.beat_number and self.steady_beat > SURE_BEAT
+        self.beat_number = max(number, self.beat_number)
+        if not self.beat_depth or not self.pulse.period:
+            return 0.0, 0.0
+        rise = min(0.5, PULSE_RISE_SECONDS / self.pulse.period)
+        if place < rise:
+            shape = 0.5 - 0.5 * math.cos(math.pi * place / rise)
+        else:
+            shape = 0.5 + 0.5 * math.cos(math.pi * (place - rise) / (1 - rise))
+        return self.beat_depth * self.steady_beat, shape
+
     def follow_kicks(self, active, power, onset, elapsed):
         """Move the hue on whenever a new sound stands out."""
         self.since_kick += elapsed
@@ -551,8 +764,10 @@ class Interpreter:
                 1 + KICK_CHANGE / self.intensity)
         self.recent_onset += ((onset - self.recent_onset)
                               * react.share(elapsed, react.BASS_AVERAGE_SECONDS))
-        if (active and self.since_kick >= KICK_GAP_SECONDS
-                and (stands_out or self.reactor.beat)):
+        # A steady beat takes over from single sounds.
+        new = (self.on_beat if self.steady_beat > SURE_BEAT
+               else stands_out or self.reactor.beat)
+        if active and self.since_kick >= KICK_GAP_SECONDS and new:
             self.turn_goal += self.hue_kick
             self.since_kick = 0.0
         self.recent_power += ((power - self.recent_power)
@@ -619,6 +834,16 @@ def parse_intensity(text):
     return value
 
 
+def parse_share(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError("must be a number from 0 to 1")
+    return value
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Color a DMX light by interpreting sound: white in silence, "
@@ -637,6 +862,9 @@ def parse_args(argv=None):
                         help="how strongly the light follows changes and beats, "
                              f"up to {MOST_INTENSITY}; 2 suits intense music, 0.5 "
                              "is calmer (default: 1)")
+    parser.add_argument("--beat", type=parse_share, metavar="0-1",
+                        help="how strongly brightness pulses to a steady beat "
+                             "(default: 0, or 0.4 with psychedelic)")
     parser.add_argument("--scene", choices=("auto", *SCENES),
                         help="stay in one scene (default: auto, which chooses)")
     for name in SCENES:
@@ -652,7 +880,7 @@ def parse_args(argv=None):
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: measures "
                              f"the first {MEASURE_SECONDS} seconds of speaking "
-                             "or music, then holds)")
+                             "or of each song)")
     parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
                         help="lowest brightness (default: 35%% of --brightness "
                              "in silence, and darker between beats in music)")
@@ -675,7 +903,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     preset = {"scene": "auto", "vivid": 1, "tap_boost": 0,
               "beat_lean": BEAT_LEAN, "music_contrast": MUSIC_CONTRAST,
-              "quiet_color": MOST_COLOR["quiet"], "hue_kick": 0, "white": WHITE,
+              "quiet_color": MOST_COLOR["quiet"], "hue_kick": 0, "beat": 0,
+              "white": WHITE,
               **PALETTES, **PRESETS.get(args.preset, {})}
     if "min" in preset:  # keep the preset's room for swells
         preset["min"] *= args.brightness / 100
@@ -712,7 +941,7 @@ def make_interpreter(args):
                        None if args.scene == "auto" else args.scene,
                        args.vivid, args.tap_boost, args.beat_lean,
                        args.music_contrast, args.quiet_color, args.hue_kick,
-                       args.intensity)
+                       args.intensity, args.beat)
 
 
 def run(args, sounddevice):
@@ -728,7 +957,7 @@ def run(args, sounddevice):
         now = time.monotonic()
         power, bass = listener.take()
         intensity = interpreter.update(power, bass, listener.take_sound(),
-                                       now - previous)
+                                       now - previous, listener.take_blocks())
         previous = now
         lowest = args.min
         if not args.steady_min:

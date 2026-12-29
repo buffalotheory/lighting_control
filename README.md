@@ -1,5 +1,7 @@
 # DMX light control
 
+Some fun with vibe-coding a lighting system.
+
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
 using an Enttec Open DMX USB adapter.
 
@@ -257,6 +259,7 @@ than usual.
 | For | Speaking and tapping | Soft music | Music, voice and small sounds |
 | `--scene` | speaking | music | auto |
 | `--vivid` | 3 | 3 | 5 |
+| `--beat` | 0 | 0 | 0.4 |
 | `--min` | 25 | as without a preset | 15 |
 | `--white` | warm | warm | violet (`7800FF`) |
 | Palette | orange-red, rose, magenta, violet | built in | neon, different for each scene |
@@ -273,9 +276,10 @@ the tone shifts it further. Silence is a dim violet glow, which the color melts
 back to after a pause. The same sounds from the start give the same colors.
 
 **Warning:** fast changes between strong colors can trigger seizures in people with
-photosensitive epilepsy. `psychedelic` glides between colors and is limited to
-fewer than 3 hue jumps a second. Keep `KICK_GAP_SECONDS` in `interpret.py` at 0.35
-or higher, and warn guests and viewers before using it at a party or in a video.
+photosensitive epilepsy. `psychedelic` glides between colors, and is limited to
+fewer than 3 hue jumps and 3 beat pulses a second. In `interpret.py`, keep
+`KICK_GAP_SECONDS` at 0.35 or higher, and the first of the `PULSE_PERIODS` at 0.34
+or higher. Warn guests and viewers before using it at a party or in a video.
 
 To change or add presets, edit `PRESETS` at the top of `interpret.py`:
 
@@ -316,8 +320,9 @@ near 100%, lower it, or try a higher `--intensity`.
 ### Intensity
 
 `--intensity` makes the changes within a song bigger, instead of making everything
-brighter. Above 1, it also finds beats that are buried in dense music, for presets
-where new sounds move the hue (`psychedelic`).
+brighter. Above 1, it also enlarges changes automatically when they are small, so
+dense music with a steady volume still moves the light, and it finds new sounds
+that are buried in the mix.
 
 | Value | Suits |
 |---|---|
@@ -326,8 +331,28 @@ where new sounds move the hue (`psychedelic`).
 | 2 | Intense, dense music |
 | 3 | The strongest response (maximum) |
 
-It works with every preset, and the limit on hue jumps in `psychedelic` still
-applies.
+It works with every preset, and the limits on hue jumps and beat pulses still
+apply. `psychedelic --intensity 2` is a good all-round choice: it responds to
+music, beats, voices and small sounds in the room.
+
+### Beat
+
+In music, the script listens for a regular beat. It finds the tempo in about 5
+seconds, keeps following it, and predicts the next beat, so that the light peaks on
+the beat instead of after it.
+
+`--beat` sets how strongly the brightness pulses with it, from 0 (off) to 1. The
+default is 0, or 0.4 with `psychedelic`, where the beat also moves the hue. A higher
+`--intensity` deepens the pulse too.
+
+```
+python interpret.py psychedelic --beat 0.6
+python interpret.py quiet-music --beat 0.4
+```
+
+Beats faster than 176 a minute are followed at half speed. Without a regular beat,
+the light responds to single sounds instead. If it seems early or late, change
+`EARLY_SECONDS` at the top of `interpret.py`: a higher value makes it earlier.
 
 ### Background noise
 
@@ -336,6 +361,15 @@ brightness nor the color. This takes 2 seconds of steady noise, or a pause of ha
 a second while someone is speaking. Start with 2-3 seconds of silence; until the
 noise is learned, a fan may tint the light. Other steady, noise-like sound, such
 as rain or the sea, is treated the same way.
+
+A fan switched on later takes 10 seconds or more to be learned, because the script
+first makes sure that it isn't music: the sound of a fan stays the same, while
+music keeps changing. Music only a little louder than the fan is still heard, but
+the closer the microphone is to the music, the better.
+
+If the light hardly responds to music, compare the volume and the noise on the
+meter. If they stay almost equal, move the microphone closer to the music or
+further from the fan.
 
 ### Options
 
@@ -346,6 +380,7 @@ as rain or the sea, is treated the same way.
 | `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
 | `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
 | `--intensity` | How strongly the light follows changes and beats, up to 3 | 1 |
+| `--beat` | How strongly brightness pulses to a steady beat, 0-1 | 0 |
 | `--white` | Color during silence, as for `light.py` | warm |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, see Level above |
 | `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
