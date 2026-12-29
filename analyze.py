@@ -33,6 +33,9 @@ HIT_DB = 10                       # a rise this far above the average is a full 
 HIT_AVERAGE_SECONDS = 0.5
 SEPARATION = 50                   # default for --separation
 MOST_SEPARATION = 6               # how strongly 100 holds back the weaker ranges
+SMOOTH = 20                       # default for --smooth; uses the times above
+SLOWEST = 20                      # at 100, the times above are this much longer
+BLEND_SECONDS = 0.25              # sound that sets a slow color; also gets longer
 
 # --- Flash limit ------------------------------------------------------------
 # Several large flashes a second can trigger seizures in people with
@@ -237,14 +240,19 @@ class Levels:
 class FlashLimit:
     """Lets a color rise at once, but not flash more often than is allowed."""
 
-    def __init__(self, rise, fade):
-        self.rise = rise
-        self.fade = fade
-        self.value = self.low = self.peak = 0.0
+    def __init__(self, rise, fade, slowness):
+        self.rise = rise * slowness
+        self.fade = fade * slowness
+        # A slow rise would miss short sounds, so they are held for a while.
+        self.hold = self.fade * max(0, 1 - 1 / slowness)
+        self.held = self.value = self.low = self.peak = 0.0
         self.since_flash = FLASH_GAP_SECONDS
 
     def update(self, target, elapsed):
         self.since_flash += elapsed
+        if self.hold:
+            self.held = max(target, self.held * math.exp(-elapsed / self.hold))
+            target = self.held
         if target >= self.value:
             self.value += (target - self.value) * react.share(elapsed, self.rise)
         else:
@@ -265,15 +273,21 @@ class FlashLimit:
 class Analyzer:
     """Turns the strength of each range into a 0-1 amount of its color."""
 
-    def __init__(self, sensitivity, channels, separation, noise):
+    def __init__(self, sensitivity, channels, separation, smooth, noise):
         self.on = [channel > 0 for channel in channels]
         boosts = [(channel - 50) * CHANNEL_DB for channel in channels]
         self.levels = Levels(sensitivity, boosts)
         self.noise = noise
         self.power = separation / 100 * MOST_SEPARATION
         self.average = [None] * len(NAMES)
-        self.limits = [FlashLimit(*times)
+        slowness = SLOWEST ** ((smooth - SMOOTH) / (100 - SMOOTH))
+        self.limits = [FlashLimit(*times, slowness)
                        for times in zip(RISE_SECONDS, FADE_SECONDS)]
+        self.blend_seconds = BLEND_SECONDS * slowness
+        self.blend = max(0, 1 - 1 / slowness)  # 0 at the default --smooth
+        self.usual = [0.0] * len(NAMES)
+        self.blend_limits = [FlashLimit(*times, 1)
+                             for times in zip(RISE_SECONDS, FADE_SECONDS)]
         self.dbs = [music.SILENCE_DB] * len(NAMES)
         self.heard = [0.0] * len(NAMES)
         self.hits = [0.0] * len(NAMES)
@@ -286,12 +300,28 @@ class Analyzer:
             self.heard[i] = self.listen(i, db, elapsed) if self.on[i] else 0.0
 
         strongest = max(self.heard)
-        shown = []
-        for value, limit in zip(self.heard, self.limits):
-            if strongest > 0:
-                value *= (value / strongest) ** self.power
-            shown.append(limit.update(value, elapsed))
-        return shown
+        targets = [value * (value / strongest) ** self.power if strongest else 0.0
+                   for value in self.heard]
+        shown = [limit.update(target, elapsed)
+                 for limit, target in zip(self.limits, targets)]
+        return self.keep_color(shown, targets, elapsed) if self.blend else shown
+
+    def keep_color(self, shown, targets, elapsed):
+        """Stop slowly fading colors from piling up into white.
+
+        The brightness stays, but the color follows the average of each range.
+        """
+        amount = react.share(elapsed, self.blend_seconds)
+        self.usual = [usual + (target - usual) * amount
+                      for usual, target in zip(self.usual, targets)]
+        most = max(self.usual) or 1.0
+        brightness = max(shown)
+        blended = [value + (brightness * (usual / most) ** (1 + self.power / 3)
+                            - value) * self.blend
+                   for value, usual in zip(shown, self.usual)]
+        # Blending can add flashes of its own, so limit them again.
+        return [limit.update(value, elapsed)
+                for limit, value in zip(self.blend_limits, blended)]
 
     def listen(self, i, db, elapsed):
         """Return 0-1 for one range: part steady sound, part sudden hits."""
@@ -430,6 +460,11 @@ def parse_args(argv=None):
                         help="how much the strongest range holds back the "
                              "others; higher gives purer colors, 0 a plain mix "
                              f"(default: {SEPARATION})")
+    parser.add_argument("--smooth", type=light.parse_brightness, default=SMOOTH,
+                        metavar="0-100",
+                        help="how gently the colors change: 0 is the most "
+                             "responsive, 100 a slow ambient glow (default: "
+                             f"{SMOOTH})")
     parser.add_argument("--colors", type=parse_colors,
                         default=",".join(COLORS), metavar="BASS,MID,HIGH",
                         help="color names or hex values (default: "
@@ -505,7 +540,7 @@ def run(args, sounddevice):
                                      dtype="float32", callback=listener.callback)
     listener.set_rate(stream.samplerate)
     analyzer = Analyzer(args.sensitivity, args.channels, args.separation,
-                        Noise(listener.tone_hz, args.ranges))
+                        args.smooth, Noise(listener.tone_hz, args.ranges))
     started = previous = time.monotonic()
     try:
         with stream:
