@@ -22,8 +22,9 @@ import react
 # Used for any option not given on the command line. Besides the names of options,
 # a preset can set tap_boost (dB added to sounds that aren't a voice, such as
 # tapping, once nobody has spoken for a second), beat_lean, music_contrast,
-# quiet_color (0-1, the most color in the quiet scene) and hue_kick (how far each
-# new sound moves the hue around the palette, as a share of it).
+# quiet_color (0-1, the most color in the quiet scene), hue_kick (how far each new
+# sound moves the hue around the palette, as a share of it) and crowd (True to
+# follow a room full of voices as a whole, instead of a single voice).
 PRESETS = {
     "quiet-speaking": {
         "scene": "speaking", "vivid": 3, "min": 25, "tap_boost": 15,
@@ -38,6 +39,10 @@ PRESETS = {
         "music": ["FF0050", "FF6E00", "C8FF00", "00FF64", "00C8FF", "5A28FF",
                   "FF00DC"],
         "quiet": ["00FF96", "00C8FF", "7800FF", "FF00C8"]},
+    "large-room": {
+        "scene": "speaking", "crowd": True, "vivid": 2, "min": 30,
+        # Amber, coral, rose, violet: chatter is warm, laughter and clapping cooler.
+        "speaking": ["FF8C00", "FF5A28", "FF2878", "C828FF", "6446FF"]},
 }
 
 # --- Palettes ---------------------------------------------------------------
@@ -83,6 +88,17 @@ STARTING_SENSITIVITY = 50    # used until the level has been measured
 
 LOUDER_SECONDS = 4           # louder than ever for this long: measure again
 NEW_SONG_SECONDS = 2         # music after a silence this long: measure again
+
+# --- A room full of people: only for presets with crowd ----------------------
+CROWD_SECONDS = 0.6          # averages out single words; laughter lasts longer
+CROWD_USUAL_SECONDS = 3      # length of sound that shows how loud the room is
+CROWD_DB = (8, 3)            # keep the room this far below full brightness
+CROWD_START_DB = 8           # at first, assume the room can get this much louder
+CROWD_RISE_SECONDS = 20      # slow, so that applause doesn't dim what follows
+CROWD_FALL_DB = 1 / 60       # per second: a calmer room slowly regains its light
+CROWD_TONE_SECONDS = 60      # the hue shows how the tone differs from this average
+CROWD_PLACE = 0.3            # where in the palette the usual tone is
+CROWD_OCTAVES = 1.2          # difference in tone that spans the palette
 
 # --- Intensity: how --intensity enlarges changes ----------------------------
 MOST_INTENSITY = 3
@@ -243,9 +259,10 @@ class Listener(react.Listener):
 class Noise:
     """Learns steady background noise, and subtracts it from the sound."""
 
-    def __init__(self):
+    def __init__(self, careful=False):
         import numpy
         self.numpy = numpy
+        self.careful = careful     # learn only what is surely not a crowd
         self.db = music.SILENCE_DB
         self.learned = False
         self.still = self.wrong = 0.0
@@ -290,8 +307,8 @@ class Noise:
             if not (np.convolve(db, np.full(5, 0.2), "valid").std() < STEADY_DB
                     and self.sharpness(np.mean(notes, axis=0)) < SMOOTH_SPECTRUM):
                 continue
-            louder = self.learned and level > self.db + 1.5
-            if is_pause or (seconds == NOISE_SECONDS
+            louder = self.careful or self.learned and level > self.db + 1.5
+            if is_pause and not self.careful or (seconds == NOISE_SECONDS
                             and (not louder
                                  or self.still >= LOUDER_NOISE_SECONDS)):
                 self.db = level
@@ -536,6 +553,36 @@ class Level:
         return -5 - self.sensitivity / 2
 
 
+class CrowdLevel(Level):
+    """Follows how loud a room full of people is, over minutes."""
+
+    def update(self, db, elapsed):
+        self.heard.append(10 ** (db / 10))
+        self.seconds += elapsed
+        if self.seconds < 1:
+            return False
+        usual = react.to_db(sum(self.heard) / len(self.heard))
+        self.set_full(usual + CROWD_START_DB)
+        self.held = self.seconds >= MEASURE_SECONDS
+        return self.held
+
+    def set_full(self, db):
+        self.sensitivity = min(100, max(1, -2 * (db + 5)))
+
+    def check(self, power, elapsed):
+        self.power += ((power - self.power)
+                       * react.share(elapsed, CROWD_USUAL_SECONDS))
+        if self.fixed or not self.held or not power:
+            return
+        usual, full = react.to_db(self.power), self.full_db()
+        lowest, highest = (usual + distance for distance in reversed(CROWD_DB))
+        if full < lowest:
+            self.set_full(full + (lowest - full)
+                          * react.share(elapsed, CROWD_RISE_SECONDS))
+        elif full > highest:
+            self.set_full(max(highest, full - CROWD_FALL_DB * elapsed))
+
+
 class SceneFinder:
     """Judges whether recent sound is speaking, music or mostly quiet."""
 
@@ -618,8 +665,13 @@ class Interpreter:
     def __init__(self, sensitivity, scene=None, vivid=1, tap_boost=0,
                  beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST,
                  quiet_color=MOST_COLOR["quiet"], hue_kick=0, intensity=1,
-                 beat=0):
+                 beat=0, crowd=False):
         self.vivid = vivid
+        self.crowd = crowd
+        self.crowd_power = 0.0
+        self.usual_tone = None     # in octaves
+        self.toned_seconds = 0.0
+        self.knew_noise = False
         self.tap_boost = tap_boost
         self.intensity = intensity
         self.beat_depth = min(0.85, beat * math.sqrt(intensity))
@@ -635,9 +687,9 @@ class Interpreter:
         self.locked = scene
         self.scene = scene or "quiet"
         self.weights = {name: float(name == self.scene) for name in SCENES}
-        self.noise = Noise()
+        self.noise = Noise(crowd)
         self.finder = SceneFinder(self.noise)
-        self.level = Level(sensitivity)
+        self.level = (CrowdLevel if crowd else Level)(sensitivity)
         self.just_measured = False
         # Brightness is react.py's, so it swells and fades in the same way.
         self.reactor = react.Reactor(STARTING_SENSITIVITY, 1)
@@ -684,13 +736,18 @@ class Interpreter:
                                     - self.weights[name])
                                    * react.share(elapsed, SCENE_FADE_SECONDS))
 
-        if self.scene == "music":
+        if self.crowd:
+            if self.noise.learned and not self.knew_noise:
+                self.level.restart()  # what was measured included the noise
+            self.knew_noise = self.noise.learned
+            self.level.check(power, elapsed)
+        elif self.scene == "music":
             if self.level.held and self.silent > NEW_SONG_SECONDS:
                 self.level.restart()
             self.level.check(power, elapsed)
         # Tapping doesn't count towards the level of someone's voice.
         self.just_measured = (active and self.scene != "quiet"
-                              and (has_voice or self.scene == "music")
+                              and (has_voice or self.crowd or self.scene == "music")
                               and not self.level.held
                               and self.level.update(db, elapsed))
         full_db = self.level.full_db()
@@ -702,12 +759,20 @@ class Interpreter:
         self.reactor.swell.full_db = full_db
         self.reactor.energy_meter.loudest = full_db - 6  # as in react.Energy
         self.reactor.swell.movement = self.movement.update(bands, active, elapsed)
+        if self.crowd:
+            self.crowd_power += ((power - self.crowd_power)
+                                 * react.share(elapsed, CROWD_SECONDS))
+            power = self.crowd_power
         _, intensity = self.reactor.update(power, bass, elapsed)
 
         if active:
-            if has_pitch and not tapping:
+            if self.crowd:
+                if tone:
+                    self.follow_tone(self.scene, self.crowd_place(tone, elapsed),
+                                     elapsed)
+            elif has_pitch and not tapping:
                 self.follow_tone("speaking", pitch_ramp(pitch, VOICE_HZ), elapsed)
-            if tone:
+            if tone and not self.crowd:
                 self.follow_tone("music", pitch_ramp(tone, SOUND_HZ), elapsed)
                 self.follow_tone("quiet", pitch_ramp(tone, SOUND_HZ), elapsed)
                 if tapping:
@@ -723,6 +788,19 @@ class Interpreter:
         intensity *= 1 - depth * (1 - shape)
         intensity += depth * shape * (1 - intensity) / 2
         return intensity ** (1 + (self.music_contrast - 1) * self.weights["music"])
+
+    def crowd_place(self, tone, elapsed):
+        """Return the place in the palette for a tone, compared with the usual."""
+        octaves = math.log2(tone)
+        if self.usual_tone is None:
+            self.usual_tone = octaves
+        # Settle quickly at first, then keep to the average of the last minute.
+        self.toned_seconds += elapsed
+        seconds = min(CROWD_TONE_SECONDS, max(1, self.toned_seconds))
+        self.usual_tone += ((octaves - self.usual_tone)
+                            * react.share(elapsed, seconds))
+        return min(1, max(0, CROWD_PLACE + (octaves - self.usual_tone)
+                          / CROWD_OCTAVES))
 
     def follow_tone(self, scene, position, elapsed):
         if self.toned[scene]:
@@ -880,7 +958,7 @@ def parse_args(argv=None):
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: measures "
                              f"the first {MEASURE_SECONDS} seconds of speaking "
-                             "or of each song)")
+                             "or of each song; large-room keeps adjusting)")
     parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
                         help="lowest brightness (default: 35%% of --brightness "
                              "in silence, and darker between beats in music)")
@@ -904,6 +982,7 @@ def parse_args(argv=None):
     preset = {"scene": "auto", "vivid": 1, "tap_boost": 0,
               "beat_lean": BEAT_LEAN, "music_contrast": MUSIC_CONTRAST,
               "quiet_color": MOST_COLOR["quiet"], "hue_kick": 0, "beat": 0,
+              "crowd": False,
               "white": WHITE,
               **PALETTES, **PRESETS.get(args.preset, {})}
     if "min" in preset:  # keep the preset's room for swells
@@ -941,7 +1020,7 @@ def make_interpreter(args):
                        None if args.scene == "auto" else args.scene,
                        args.vivid, args.tap_boost, args.beat_lean,
                        args.music_contrast, args.quiet_color, args.hue_kick,
-                       args.intensity, args.beat)
+                       args.intensity, args.beat, args.crowd)
 
 
 def run(args, sounddevice):
@@ -971,8 +1050,12 @@ def run(args, sounddevice):
                   f"{music.SILENCE_ADVICE}, or choose another input with "
                   "--device.", file=sys.stderr)
         if interpreter.just_measured:
-            print(f"\nLevel measured and held; -s {interpreter.level.sensitivity} "
-                  "gives the same next time", flush=True)
+            sensitivity = round(interpreter.level.sensitivity)
+            print("\nLevel measured"
+                  + (f"; it follows the room from here, or -s {sensitivity} fixes it"
+                     if args.crowd else
+                     f" and held; -s {sensitivity} gives the same next time"),
+                  flush=True)
         if meter:
             show_meter(interpreter, react.to_db(power), brightness)
         return light.build_frame(

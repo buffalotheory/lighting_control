@@ -1,7 +1,5 @@
 # DMX light control
 
-Some fun with vibe-coding a lighting system.
-
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
 using an Enttec Open DMX USB adapter.
 
@@ -30,6 +28,8 @@ python interpret.py           # present, or see what it makes of a sound
 
 Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
 on Linux.
+
+For a guided tour, from a single color to the `interpret.py` presets, see `demo.md`.
 
 ## Setup
 
@@ -232,6 +232,7 @@ python interpret.py quiet-speaking
 python interpret.py quiet-music --vivid 1.5
 python interpret.py psychedelic
 python interpret.py psychedelic --intensity 2
+python interpret.py large-room
 python interpret.py --music aurora --speaking forest
 ```
 
@@ -251,8 +252,8 @@ the sound, so similar sound gives similar light:
 ### Presets
 
 A preset sets several options at once. Any option you give as well takes priority.
-These are all for a quiet room, where a fan may be running, and give stronger color
-than usual.
+They give stronger color than usual. These three are for a quiet room, where a fan
+may be running; for a room full of people, see Large room below.
 
 | | `quiet-speaking` | `quiet-music` | `psychedelic` |
 |---|---|---|---|
@@ -286,6 +287,37 @@ To change or add presets, edit `PRESETS` at the top of `interpret.py`:
 - `tap_boost` sets how strongly small sounds count, in dB.
 - `hue_kick` sets how far each new sound moves the hue in `psychedelic`, as a share
   of the palette. The preset uses 0.15; try 0.08 for dreamy or 0.3 for wild.
+
+### Large room
+
+`large-room` is for a room with many people talking. It follows the room as a whole
+instead of a single voice:
+
+- **Liveliness** sets the brightness and the amount of color. A murmur is soft and
+  pale, lively chatter bright and colorful, and an empty room white.
+- **Tone** sets the hue, compared with the room's average over the last minute.
+  Chatter is amber to coral; brighter sound, such as laughter and applause, moves
+  the light to rose and violet.
+- **Level:** it follows the room over minutes, so the light neither stays at full
+  brightness when a party gets louder, nor stays dim when it calms down. `-s` fixes
+  it instead.
+- **Background noise:** a crowd can sound as steady as a fan, so the script takes
+  about 10 seconds without voices to learn a fan or ventilation. If you can, start
+  it before people arrive. Starting in a full room works too, but then the
+  ventilation counts as part of the crowd.
+
+```
+python interpret.py large-room --intensity 2
+python interpret.py large-room --speaking aurora
+```
+
+A big crowd sounds very even; `--intensity 2` makes more of its small changes. The
+preset stays in the speaking scene, so change its palette with `--speaking`. Music
+counts as part of the room; when music is the main thing, use `psychedelic`.
+
+Place the microphone away from loudspeakers and from any single group, or the light
+follows them instead of the room. The settings start with `CROWD_` at the top of
+`interpret.py`.
 
 ### Scenes
 
@@ -375,7 +407,7 @@ further from the fan.
 
 | Option | Meaning | Default without a preset |
 |---|---|---|
-| `PRESET` | `quiet-speaking`, `quiet-music` or `psychedelic` | none |
+| `PRESET` | `quiet-speaking`, `quiet-music`, `psychedelic` or `large-room` | none |
 | `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
 | `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
 | `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
