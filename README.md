@@ -301,7 +301,7 @@ without unexpected changes, stay in one scene with `--scene speaking`.
 The script measures how loud the first 8 seconds of speech or music are, and then
 holds that level, so that the response stays the same.
 
-- **Speaking:** the level is held until you restart the script.
+- **Speaking:** the level is held until you restart the script or play music.
 - **Music:** it is measured again after 2 seconds of silence, such as between
   songs, or when the music stays well above the old level for about 4 seconds.
 
