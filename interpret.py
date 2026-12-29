@@ -21,7 +21,9 @@ import react
 # --- Presets ----------------------------------------------------------------
 # Used for any option not given on the command line. Besides the names of options,
 # a preset can set tap_boost (dB added to sounds that aren't a voice, such as
-# tapping, once nobody has spoken for a second), beat_lean and music_contrast.
+# tapping, once nobody has spoken for a second), beat_lean, music_contrast,
+# quiet_color (0-1, the most color in the quiet scene) and hue_kick (how far each
+# new sound moves the hue around the palette, as a share of it).
 PRESETS = {
     "quiet-speaking": {
         "scene": "speaking", "vivid": 3, "min": 25, "tap_boost": 15,
@@ -29,6 +31,13 @@ PRESETS = {
         "speaking": ["FF3200", "FF0050", "FF00C8", "7800FF"]},
     "quiet-music": {
         "scene": "music", "vivid": 3, "beat_lean": 0.25},
+    "psychedelic": {
+        "vivid": 5, "min": 15, "tap_boost": 15, "quiet_color": 1,
+        "hue_kick": 0.15, "white": "7800FF",
+        "speaking": ["FF00C8", "FF3200", "FF8C00", "FF0050", "7800FF"],
+        "music": ["FF0050", "FF6E00", "C8FF00", "00FF64", "00C8FF", "5A28FF",
+                  "FF00DC"],
+        "quiet": ["00FF96", "00C8FF", "7800FF", "FF00C8"]},
 }
 
 # --- Palettes ---------------------------------------------------------------
@@ -49,6 +58,14 @@ SOUND_HZ = (300, 2000)       # middle of all the sound, for music and quiet
 TONE_SECONDS = 0.7           # how gently the hue follows the tone
 BEAT_LEAN = 0.1              # how far a beat pushes the hue up in music
 BEAT_LEAN_SECONDS = 0.25     # how quickly that push fades
+
+# --- Hue kicks: only for presets with hue_kick ------------------------------
+KICK_DB = 5                  # a sound this far above the recent average is new
+KICK_AVERAGE_SECONDS = 0.5
+# Keep this above 0.33: more than 3 strong color changes a second can trigger
+# seizures in people with photosensitive epilepsy.
+KICK_GAP_SECONDS = 0.35
+KICK_GLIDE_SECONDS = 0.15    # how softly the hue moves to its new place
 
 # --- Amount of color --------------------------------------------------------
 COLOR_RISE_SECONDS = 0.4
@@ -371,11 +388,17 @@ class Interpreter:
     """Turns sound into scenes, a hue, an amount of color and a brightness."""
 
     def __init__(self, sensitivity, scene=None, vivid=1, tap_boost=0,
-                 beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST):
+                 beat_lean=BEAT_LEAN, music_contrast=MUSIC_CONTRAST,
+                 quiet_color=MOST_COLOR["quiet"], hue_kick=0):
         self.vivid = vivid
         self.tap_boost = tap_boost
         self.beat_lean = beat_lean
         self.music_contrast = music_contrast
+        self.most_color = {**MOST_COLOR, "quiet": quiet_color}
+        self.hue_kick = hue_kick
+        self.turn = self.turn_goal = 0.0  # trips around the palette
+        self.recent_power = 0.0
+        self.since_kick = KICK_GAP_SECONDS
         self.voice_run = 0.0
         self.voiceless = math.inf  # seconds since a voice was heard
         self.locked = scene
@@ -406,7 +429,7 @@ class Interpreter:
         self.voiceless = (0.0 if self.voice_run >= VOICE_SECONDS
                           else self.voiceless + elapsed)
         has_voice = self.voiceless < 1
-        tapping = (self.tap_boost and self.scene == "speaking"
+        tapping = (self.tap_boost and self.scene != "music"
                    and not has_voice
                    and self.noise.learned)  # or it would boost a fan too
 
@@ -447,6 +470,7 @@ class Interpreter:
                     self.follow_tone("speaking", pitch_ramp(tone, SOUND_HZ),
                                      elapsed)
         self.follow_beat(elapsed)
+        self.follow_kicks(active, power, elapsed)
         # Tapping is over before the light has swelled, so let its color rise too.
         rising = tapping and intensity > self.color
         self.follow_color(active or rising, intensity, elapsed)
@@ -465,6 +489,19 @@ class Interpreter:
             self.lean_goal = 1.0
         self.lean += ((self.lean_goal - self.lean)
                       * react.share(elapsed, react.GLIDE_SECONDS))
+
+    def follow_kicks(self, active, power, elapsed):
+        """Move the hue on whenever a new sound stands out."""
+        self.since_kick += elapsed
+        stands_out = power > self.recent_power * 10 ** (KICK_DB / 10)
+        if (active and self.since_kick >= KICK_GAP_SECONDS
+                and (stands_out or self.reactor.beat)):
+            self.turn_goal += self.hue_kick
+            self.since_kick = 0.0
+        self.recent_power += ((power - self.recent_power)
+                              * react.share(elapsed, KICK_AVERAGE_SECONDS))
+        self.turn += ((self.turn_goal - self.turn)
+                      * react.share(elapsed, KICK_GLIDE_SECONDS))
 
     def follow_color(self, active, intensity, elapsed):
         self.silent = 0.0 if active else self.silent + elapsed
@@ -491,7 +528,7 @@ class Interpreter:
 
     def shown_color(self, scene):
         """Return the amount of color, 0-1, that a scene shows."""
-        return (1 - (1 - self.color) ** self.vivid) * MOST_COLOR[scene]
+        return (1 - (1 - self.color) ** self.vivid) * self.most_color[scene]
 
     def rgb(self, palettes, white):
         """Blend the scenes' colors, each mixed with white."""
@@ -500,8 +537,11 @@ class Interpreter:
             position = self.tones[name]
             if name == "music":
                 position = min(1, position + self.lean * self.beat_lean)
-            color = mix(white, gradient_at(position, palettes[name]),
-                        self.shown_color(name))
+            if self.hue_kick:  # around the palette, as a loop
+                color = flow.color_at((position + self.turn) % 1, palettes[name])
+            else:
+                color = gradient_at(position, palettes[name])
+            color = mix(white, color, self.shown_color(name))
             blend = tuple(a + b * weight for a, b in zip(blend, color))
         return blend
 
@@ -521,6 +561,8 @@ def parse_args(argv=None):
                     "brighter and more colored when louder, with a palette each "
                     "for speaking, music and quiet.")
     parser.add_argument("preset", nargs="?", choices=PRESETS, metavar="PRESET",
+                        type=lambda name: ("psychedelic" if name == "psychadelic"
+                                           else name),
                         help="preset for the options below, which can still be "
                              f"changed: {', '.join(PRESETS)}")
     parser.add_argument("--vivid", type=light.parse_seconds, metavar="FACTOR",
@@ -534,7 +576,7 @@ def parse_args(argv=None):
                             help=f"palette for {name}, from low to high tones: a "
                                  "name such as aurora, a file, or spectrum "
                                  "(default: built in)")
-    parser.add_argument("--white", type=light.parse_color, default=WHITE,
+    parser.add_argument("--white", type=light.parse_color,
                         metavar="COLOR",
                         help=f"color during silence (default: {WHITE})")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
@@ -564,6 +606,7 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     preset = {"scene": "auto", "vivid": 1, "tap_boost": 0,
               "beat_lean": BEAT_LEAN, "music_contrast": MUSIC_CONTRAST,
+              "quiet_color": MOST_COLOR["quiet"], "hue_kick": 0, "white": WHITE,
               **PALETTES, **PRESETS.get(args.preset, {})}
     if "min" in preset:  # keep the preset's room for swells
         preset["min"] *= args.brightness / 100
@@ -571,6 +614,8 @@ def parse_args(argv=None):
         if getattr(args, option, None) is None:
             if option in PALETTES:
                 value = [light.parse_color(color) for color in value]
+            elif option == "white":
+                value = light.parse_color(value)
             setattr(args, option, value)
     if not any(args.white):
         parser.error("--white can't be black")
@@ -597,7 +642,7 @@ def make_interpreter(args):
     return Interpreter(args.sensitivity,
                        None if args.scene == "auto" else args.scene,
                        args.vivid, args.tap_boost, args.beat_lean,
-                       args.music_contrast)
+                       args.music_contrast, args.quiet_color, args.hue_kick)
 
 
 def run(args, sounddevice):

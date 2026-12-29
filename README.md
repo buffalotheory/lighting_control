@@ -228,6 +228,7 @@ This script is experimental, and its settings may still change.
 python interpret.py
 python interpret.py quiet-speaking
 python interpret.py quiet-music --vivid 1.5
+python interpret.py psychedelic
 python interpret.py --music aurora --speaking forest
 ```
 
@@ -247,23 +248,39 @@ the sound, so similar sound gives similar light:
 ### Presets
 
 A preset sets several options at once. Any option you give as well takes priority.
-Both of these are for a quiet room, where a fan may be running, and give stronger
-color than usual.
+These are all for a quiet room, where a fan may be running, and give stronger color
+than usual.
 
-| | `quiet-speaking` | `quiet-music` |
-|---|---|---|
-| For | Speaking and tapping | Soft music |
-| `--scene` | speaking | music |
-| `--vivid` | 3 | 3 |
-| `--min` | 25, scaled down with `-b` | as without a preset |
-| Palette | orange-red, rose, magenta, violet | built in |
-| Also | Responds to tapping | Beats push the hue further |
+| | `quiet-speaking` | `quiet-music` | `psychedelic` |
+|---|---|---|---|
+| For | Speaking and tapping | Soft music | Music, voice and small sounds |
+| `--scene` | speaking | music | auto |
+| `--vivid` | 3 | 3 | 5 |
+| `--min` | 25 | as without a preset | 15 |
+| `--white` | warm | warm | violet (`7800FF`) |
+| Palette | orange-red, rose, magenta, violet | built in | neon, different for each scene |
+| Also | Responds to tapping | Beats push the hue further | Responds to tapping; each new sound changes the hue |
 
-Tapping is much softer than a voice. In `quiet-speaking`, once nobody has spoken
-for a second, other sounds therefore count as 15 dB louder.
+The `--min` of a preset is scaled down with `-b`.
 
-To change or add presets, edit `PRESETS` at the top of `interpret.py`. If taps are
-too weak or too strong there, change `tap_boost`.
+Tapping is much softer than a voice. In `quiet-speaking` and `psychedelic`, once
+nobody has spoken for a second, other sounds therefore count as 15 dB louder,
+except in the music scene.
+
+In `psychedelic`, each beat, word or tap moves the hue on around the palette, and
+the tone shifts it further. Silence is a dim violet glow, which the color melts
+back to after a pause. The same sounds from the start give the same colors.
+
+**Warning:** fast changes between strong colors can trigger seizures in people with
+photosensitive epilepsy. `psychedelic` glides between colors and is limited to
+fewer than 3 hue jumps a second. Keep `KICK_GAP_SECONDS` in `interpret.py` at 0.35
+or higher, and warn guests and viewers before using it at a party or in a video.
+
+To change or add presets, edit `PRESETS` at the top of `interpret.py`:
+
+- `tap_boost` sets how strongly small sounds count, in dB.
+- `hue_kick` sets how far each new sound moves the hue in `psychedelic`, as a share
+  of the palette. The preset uses 0.15; try 0.08 for dreamy or 0.3 for wild.
 
 ### Scenes
 
@@ -302,7 +319,7 @@ as rain or the sea, is treated the same way.
 
 | Option | Meaning | Default without a preset |
 |---|---|---|
-| `PRESET` | `quiet-speaking` or `quiet-music` | none |
+| `PRESET` | `quiet-speaking`, `quiet-music` or `psychedelic` | none |
 | `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
 | `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
 | `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
@@ -318,7 +335,8 @@ palettes and all other settings are at the top of `interpret.py`; those starting
 with `MUSIC_` control the drama.
 
 A higher `--vivid` colors soft sound more strongly, but also makes the light take
-longer to turn white in a pause. Silence is white at any setting.
+longer to turn white in a pause. Silence is white at any setting, or the color
+given with `--white`.
 
 ## Palettes
 
