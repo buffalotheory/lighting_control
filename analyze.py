@@ -23,6 +23,14 @@ RANGES_HZ = {"bass": (40, 200),       # bass guitar, kick drum
              "high": (6000, 16000)}   # cymbals, hi-hats
 COLORS = ("red", "green", "blue")
 
+# --- Presets -----------------------------------------------------------------
+# Used for any option not given on the command line. "min" is for full
+# brightness, and is scaled down with --brightness.
+DEFAULTS = {"smooth": 20, "separation": 50, "min": 10}
+PRESETS = {
+    "ambient": {"smooth": 80, "min": 25},
+}
+
 # --- Response, one value for each range -------------------------------------
 FADE_SECONDS = (0.2, 0.4, 0.12)   # how slowly each color fades after a sound
 RISE_SECONDS = (0.02, 0.08, 0.01) # how quickly it appears
@@ -31,9 +39,8 @@ RANGE_DB = 18                     # from the quietest to the loudest sound shown
 CONTRAST = 1.5                    # above 1, loud sounds stand out more
 HIT_DB = 10                       # a rise this far above the average is a full hit
 HIT_AVERAGE_SECONDS = 0.5
-SEPARATION = 50                   # default for --separation
 MOST_SEPARATION = 6               # how strongly 100 holds back the weaker ranges
-SMOOTH = 20                       # default for --smooth; uses the times above
+SMOOTH = 20                       # the --smooth that uses the times above
 SLOWEST = 20                      # at 100, the times above are this much longer
 BLEND_SECONDS = 0.25              # sound that sets a slow color; also gets longer
 
@@ -446,6 +453,9 @@ def parse_args(argv=None):
         description="Show the bass, midrange and highs of music in separate "
                     "colors of a DMX light.",
         epilog=f"Color names: {', '.join(light.COLORS)}")
+    parser.add_argument("preset", nargs="?", choices=PRESETS, metavar="PRESET",
+                        help="sets several of the options below, which can still "
+                             f"be changed: {', '.join(PRESETS)}")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: adjusts "
@@ -456,15 +466,15 @@ def parse_args(argv=None):
                             help=f"sensitivity of the {name} range; 50 is "
                                  "normal, 0 is off (default: 50)")
     parser.add_argument("--separation", type=light.parse_brightness,
-                        default=SEPARATION, metavar="0-100",
+                        metavar="0-100",
                         help="how much the strongest range holds back the "
                              "others; higher gives purer colors, 0 a plain mix "
-                             f"(default: {SEPARATION})")
-    parser.add_argument("--smooth", type=light.parse_brightness, default=SMOOTH,
+                             f"(default: {DEFAULTS['separation']})")
+    parser.add_argument("--smooth", type=light.parse_brightness,
                         metavar="0-100",
                         help="how gently the colors change: 0 is the most "
                              "responsive, 100 a slow ambient glow (default: "
-                             f"{SMOOTH})")
+                             f"{DEFAULTS['smooth']})")
     parser.add_argument("--colors", type=parse_colors,
                         default=",".join(COLORS), metavar="BASS,MID,HIGH",
                         help="color names or hex values (default: "
@@ -498,8 +508,11 @@ def parse_args(argv=None):
     args.ranges = [getattr(args, f"{name}_range") for name in NAMES]
     if not any(args.channels):
         parser.error("at least one of --bass, --mid and --high must be above 0")
-    if args.min is None:
-        args.min = args.brightness / 10
+    preset = {**DEFAULTS, **PRESETS.get(args.preset, {})}
+    preset["min"] *= args.brightness / 100
+    for option, value in preset.items():
+        if getattr(args, option) is None:
+            setattr(args, option, value)
     if args.min > args.brightness:
         parser.error("--min can't be higher than --brightness")
     return args
