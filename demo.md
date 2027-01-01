@@ -4,7 +4,7 @@ A tour for someone who hasn't seen the light before, from a single color to ligh
 that interprets what it hears. The main commands follow each other in order. The
 optional ones show a little more, so skip them if time is short.
 
-**Short version:** steps 1, 4, 6, 7a and 8.
+**Short version:** steps 1, 4, 6, 7, 8a and 9.
 
 ## Before you start
 
@@ -23,7 +23,7 @@ optional ones show a little more, so skip them if time is short.
 
 **Warning:** strobe light and fast changes between strong colors can trigger seizures
 in people with photosensitive epilepsy. Tell your audience before you start, and ask
-again before steps 3 and 8. If in doubt, leave those out.
+again before steps 3, 7 and 9. If in doubt, leave those out.
 
 ## 1. Test: does it work?
 
@@ -137,16 +137,45 @@ python react.py spectrum
 python react.py warm --speed 2
 ```
 
-## 7. Interpreting what it hears
+## 7. Bass, vocals and cymbals in separate colors
 
-So far, colors changed with time. With `interpret.py`, everything comes from the
-sound: silence is white, louder sound is brighter and more colorful, and the tone
-sets the hue.
+**Quick changes between strong colors: see the warning above.**
+
+Start the command, wait 5 seconds so that it can learn the background noise, then
+play the intense song.
+
+```
+python analyze.py
+```
+
+Bass is red, the midrange with the vocals is green, and cymbals are blue. The
+terminal shows a bar for each. Ask the audience to listen for the bass and watch the
+red, then to do the same with the cymbals and the blue.
+
+Now the same song as a slow, ambient glow:
+
+```
+python analyze.py ambient
+```
+
+Optional: only the bass, then only the cymbals, and a different set of colors.
+
+```
+python analyze.py --mid 0 --high 0
+python analyze.py --bass 0 --mid 0
+python analyze.py --colors orange,magenta,cyan --smooth 50
+```
+
+## 8. Interpreting what it hears
+
+In steps 5 and 6, colors changed with time, and in step 7 each range of sound had
+one fixed color. `interpret.py` looks at the sound as a whole: silence is white,
+louder sound is brighter and more colorful, and the tone sets the hue.
 
 Stay quiet for the first 3 seconds after starting each command, so that it can learn
 the background noise, such as a fan.
 
-### 7a. It tells speech from music
+### 8a. It tells speech from music
 
 ```
 python interpret.py
@@ -158,7 +187,7 @@ python interpret.py
 4. Play a song: after some seconds, the terminal changes from `speaking` to `music`,
    and the light gets a wider range of colors.
 
-### 7b. Made for a voice
+### 8b. Made for a voice
 
 ```
 python interpret.py quiet-speaking
@@ -167,7 +196,7 @@ python interpret.py quiet-speaking
 Speak softly, then loudly. Then stop, wait a second, and tap on the table: it hears
 that as well.
 
-### 7c. Made for soft music
+### 8c. Made for soft music
 
 Play the calm song at a low volume.
 
@@ -181,7 +210,7 @@ Optional: add a pulse on the beat. It takes about 5 seconds to find the tempo.
 python interpret.py quiet-music --beat 0.4
 ```
 
-### 7d. Made for a room full of people
+### 8d. Made for a room full of people
 
 ```
 python interpret.py large-room
@@ -198,7 +227,7 @@ python interpret.py large-room --intensity 2
 python interpret.py large-room --speaking aurora
 ```
 
-## 8. Finale: psychedelic
+## 9. Finale: psychedelic
 
 **Strong, fast color changes: see the warning above.**
 
