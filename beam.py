@@ -51,10 +51,10 @@ MOTOR_SPEED_CHANNEL = 9    # 0-255
 #   steps     colors, seconds for each
 #   own fade  speed 1-100 of the fade built into the light
 PRESETS = [
-    ("ember",       0, "swell", "red", 20, 60, 10),
-    ("hearth",      0, "palette", "warm", 120),
-    ("woods",       0, "palette", "forest", 120),
-    ("ocean",       0, "palette", "cold", 120),
+    ("ember",       0, "swell", "red", 40, 60, 20),
+    ("hearth",      0, "palette", "warm", 60),
+    ("woods",       0, "palette", "forest", 60),
+    ("ocean",       0, "palette", "cold", 60),
     ("tides",       0, "tides", 11, 17, 23),
     ("prism",       0, "own fade", 10),
     ("moonlight",   1, "steady", "blue", 40),
@@ -63,6 +63,12 @@ PRESETS = [
     ("mirrorball", 20, "steady", "all", 100),
     ("carousel",   35, "steps", ["red", "green", "blue"], 4),
     ("party",      70, "own fade", 60),
+    ("carousel2",  80, "steps", ["red", "green", "blue"], 4),
+    ("aurora2",    90, "palette", "aurora", 40),
+    ("sunset2",    90, "palette", "warm", 40),
+    ("forest2",    90, "palette", "forest", 40),
+    ("cold2",      90, "palette", "cold", 40),
+    ("cold3",      99, "palette", "cold", 10),
 ]
 # ----------------------------------------------------------------------------
 
