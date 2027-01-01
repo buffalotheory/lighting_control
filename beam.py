@@ -43,7 +43,8 @@ MOTOR_SPEED_CHANNEL = 9    # 0-255
 # ----------------------------------------------------------------------------
 
 # --- Presets ----------------------------------------------------------------
-# One line each: name, motor speed (0 = still, 1-100), kind of look, settings.
+# One line each: name, motor speed, kind of look, settings.
+# Motor speed: 1-100, 0 for still, or None to keep the speed that is in use.
 #   steady    color, brightness in percent
 #   swell     color, lowest and highest brightness in percent, seconds
 #   palette   palette file, seconds for one trip through its colors
@@ -51,28 +52,22 @@ MOTOR_SPEED_CHANNEL = 9    # 0-255
 #   steps     colors, seconds for each
 #   own fade  speed 1-100 of the fade built into the light
 PRESETS = [
-    ("ember",       0, "swell", "red", 40, 60, 20),
-    ("hearth",      0, "palette", "warm", 60),
-    ("woods",       0, "palette", "forest", 60),
-    ("ocean",       0, "palette", "cold", 60),
-    ("tides",       0, "tides", 11, 17, 23),
-    ("prism",       0, "own fade", 10),
-    ("moonlight",   1, "steady", "blue", 40),
-    ("aurora",      5, "palette", "aurora", 60),
-    ("sunset",     10, "palette", "warm", 60),
-    ("mirrorball", 20, "steady", "all", 100),
-    ("carousel",   35, "steps", ["red", "green", "blue"], 4),
-    ("party",      70, "own fade", 60),
-    ("carousel2",  80, "steps", ["red", "green", "blue"], 3),
-    ("aurora2",    90, "palette", "aurora", 40),
-    ("sunset2",    90, "palette", "warm", 40),
-    ("forest2",    90, "palette", "forest", 40),
-    ("cold2",      90, "palette", "cold", 40),
-    ("cold3",      99, "palette", "cold", 10),
+    ("ember",      None, "swell", "red", 40, 60, 20),
+    ("hearth",     None, "palette", "warm", 60),
+    ("woods",      None, "palette", "forest", 60),
+    ("ocean",      None, "palette", "cold", 60),
+    ("cold3",      None, "palette", "cold", 10),
+    ("tides",      None, "tides", 11, 17, 23),
+    ("prism",      None, "own fade", 10),
+    ("moonlight",  None, "steady", "blue", 40),
+    ("aurora",     None, "palette", "aurora", 60),
+    ("mirrorball", None, "steady", "all", 100),
+    ("carousel",   None, "steps", ["red", "green", "blue"], 4),
+    ("party",      None, "own fade", 60),
 ]
 # ----------------------------------------------------------------------------
 
-# Speed for the m key when no preset so far has used the motor.
+# Speed for the m key when the motor hasn't been used yet.
 START_SPEED = 70
 
 SOUND_KINDS = {
@@ -210,6 +205,10 @@ LOOKS = {"steady": steady, "swell": swell, "palette": palette, "tides": tides,
 
 class Preset:
     def __init__(self, name, motor, kind, *settings):
+        if motor is not None and not (isinstance(motor, int)
+                                      and 0 <= motor <= 100):
+            raise ValueError(f"preset '{name}': motor speed must be None or a "
+                             f"whole number from 0 to 100, not {motor!r}")
         self.name = name
         self.motor = motor
         self.fade = None
@@ -243,7 +242,7 @@ class Show:
         self.sound = args.sound
         self.address = args.address
         self.started = None
-        self.speed = 0             # starts at the preset's speed
+        self.speed = args.rotate or 0  # kept until a preset or key sets it
         self.stopped = False       # by the m key; lasts across presets
         self.last_speed = START_SPEED  # for m when the speed is 0
         self.line_open = False     # a motor line is waiting to be updated
@@ -279,13 +278,17 @@ class Show:
     def move(self, steps):
         self.index = (self.index + steps) % len(self.presets)
         self.started = time.monotonic()
-        self.speed = (self.presets[self.index].motor if self.rotate is None
-                      else self.rotate)
         self.last_speed = self.speed or self.last_speed
+        motor = self.presets[self.index].motor
+        if motor is not None and self.rotate is None:
+            self.speed = motor
+            self.last_speed = self.speed or self.last_speed
         self.describe()
 
     def change_speed(self, change):
         self.speed = min(100, max(0, self.speed + change))
+        if change > 0:
+            self.last_speed = self.speed
 
     def switch_motor(self):
         """Stop the motor if it is turning, otherwise start it."""
@@ -407,7 +410,8 @@ def parse_args(argv=None):
                         help="0-100 (default: 100); dims presets as well")
     parser.add_argument("-r", "--rotate", type=parse_rotation, metavar="SPEED",
                         help="turn the beams at speed 1-100, or 0 for still "
-                             "(default: 0, or the preset's own speed)")
+                             "(default: 0); with presets, this is the starting "
+                             "speed and the presets' own speeds are ignored")
     effects = parser.add_mutually_exclusive_group()
     effects.add_argument("--fade", type=light.parse_speed, metavar="SPEED",
                          help="the light's own color fade, at speed 1-100")

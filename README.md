@@ -148,7 +148,7 @@ For the Eurolite LED BC-6 Beam Effect, at address 6.
 python beam.py                        # presets, starting with the first
 python beam.py --preset aurora
 python beam.py --preset party --sound
-python beam.py -r 0                   # all presets without the motor
+python beam.py -r 0                   # presets without the motor, until you start it
 python beam.py red
 python beam.py red+blue -b 40
 python beam.py all --rotate 20
@@ -164,7 +164,7 @@ presets.
 | `COLOR` | `red`, `green`, `blue`, a mix such as `red+blue`, `all` or `off` | show the presets |
 | `--preset` | Name or number of the preset to start with | 1 |
 | `-b`, `--brightness` | Brightness, 0-100% | 100 |
-| `-r`, `--rotate` | Turn the beams at this speed, 1-100, or 0 for still | 0, or the preset's speed |
+| `-r`, `--rotate` | Turn the beams at this speed, 1-100, or 0 for still | 0, or the presets' own speeds |
 | `--fade` | The light's own color fade at this speed, 1-100 | off |
 | `--blink` | Blink the color (all colors if none is given) | off |
 | `--sound` | React to sound with the light's microphone: `blink`, `change` or `own` | off; `blink` if no kind is given |
@@ -191,35 +191,39 @@ The light turns off when the script stops.
 
 Each preset describes its settings when it starts.
 
-Changing presets sets the motor to the new preset's speed, so changes made with the
-arrows aren't kept. To keep a speed, enter it in `PRESETS`. A motor stopped with `m`
-stays stopped in the next presets too, until `m` is pressed again; meanwhile the
-arrows change the speed it will start at. If the motor is only still because its
-speed is 0, `m` starts it at the last preset's speed.
+A preset can set its own motor speed, including 0 for still. If its speed in
+`PRESETS` is `None`, the motor keeps the speed in use, including changes made with
+the arrows. The motor is still at the start unless the first preset shown sets a
+speed.
 
-| # | Name | Colors | Motor |
-|---|---|---|---|
-| 1 | `ember` | Red, swelling 40-60% every 20 seconds | still |
-| 2 | `hearth` | `warm.txt`, 60-second cycle | still |
-| 3 | `woods` | `forest.txt`, 60-second cycle | still |
-| 4 | `ocean` | `cold.txt`, 60-second cycle | still |
-| 5 | `tides` | Red, green and blue each swelling at their own pace | still |
-| 6 | `prism` | The light's own fade, speed 10 | still |
-| 7 | `moonlight` | Blue and white at 40% | 1 |
-| 8 | `aurora` | `aurora.txt`, 60-second cycle | 5 |
-| 9 | `sunset` | `warm.txt`, 60-second cycle | 10 |
-| 10 | `mirrorball` | All colors, steady | 20 |
-| 11 | `carousel` | Red, green and blue, 4 seconds each, blended | 35 |
-| 12 | `party` | The light's own fade, speed 60 | 70 |
-| 13 | `carousel2` | Red, green and blue, 3 seconds each, blended | 80 |
-| 14 | `aurora2` | `aurora.txt`, 40-second cycle | 90 |
-| 15 | `sunset2` | `warm.txt`, 40-second cycle | 90 |
-| 16 | `forest2` | `forest.txt`, 40-second cycle | 90 |
-| 17 | `cold2` | `cold.txt`, 40-second cycle | 90 |
-| 18 | `cold3` | `cold.txt`, 10-second cycle | 99 |
+With `-r`, the presets' own speeds are ignored: the motor starts at the given speed
+and only the keys change it. This is handy for comparing presets at the same speed.
+
+A motor stopped with `m` stays stopped in the next presets too, until `m` is pressed
+again; meanwhile the arrows change the speed it will start at. If the motor is only
+still because its speed is 0, `m` starts it at the last speed used.
+
+| # | Name | Colors |
+|---|---|---|
+| 1 | `ember` | Red, swelling 40-60% every 20 seconds |
+| 2 | `hearth` | `warm.txt`, 60-second cycle |
+| 3 | `woods` | `forest.txt`, 60-second cycle |
+| 4 | `ocean` | `cold.txt`, 60-second cycle |
+| 5 | `cold3` | `cold.txt`, 10-second cycle |
+| 6 | `tides` | Red, green and blue each swelling at their own pace |
+| 7 | `prism` | The light's own fade, speed 10 |
+| 8 | `moonlight` | Blue and white at 40% |
+| 9 | `aurora` | `aurora.txt`, 60-second cycle |
+| 10 | `mirrorball` | All colors, steady |
+| 11 | `carousel` | Red, green and blue, 4 seconds each, blended |
+| 12 | `party` | The light's own fade, speed 60 |
+
+None of them sets a motor speed at the moment, so start the motor with `m`, the up
+arrow or `-r`.
 
 The motor is louder at some speeds than others. In testing, 90 was quiet, 70 fairly
-good, and 80 loud at times. `-r` and `-b` apply to every preset, except
+good, and 80 loud at times. Speed 100 is the fastest possible, since it already
+sends the highest DMX level, 255. `-r` and `-b` apply to every preset, except
 that `-b` has no effect on `prism` and `party`, where the light sets the
 brightness.
 
@@ -236,14 +240,16 @@ a color, to `--fade` or to any preset, but not to `--blink` or `off`:
 | Kind | What the light does | With presets |
 |---|---|---|
 | `blink` | Blinks to the sound | Should keep the colors and motor. May conflict with the light's own fade in `prism` and `party` |
-| `change` | Changes color to the sound | Replaces the colors, so presets differ only in their motor speed |
+| `change` | Changes color to the sound | Replaces the colors, so all presets look the same unless they set a motor speed |
 | `own` | Runs its own sound program, motor included | Replaces the colors and probably the motor speed, so all presets may look the same |
 
 The modes were tested on the light with all colors on, and `change` with the motor
 at full speed; the combinations with presets are still to be tried.
 
-The microphone isn't very sensitive, so these modes suit loud music. The manual
-lists no sensitivity setting, and its drawing shows no knob. To get a stronger
+The microphone isn't very sensitive, so these modes suit loud music. The
+sensitivity appears to be fixed: the manual lists no setting, its drawing shows no
+knob, and in testing the lowest and highest levels for sound on channel 1 (64 and
+127) and channel 6 (192 and 255) reacted the same. To get a stronger
 reaction, turn the microphone side of the light toward a speaker, or move the two
 closer together.
 
@@ -262,6 +268,9 @@ Relative to the start address:
 | 7 | Fade | 0-15 off, 16-223 slow to fast, 224-255 to sound |
 | 8 | Motor | 0-95 still, 96-255 turning |
 | 9 | Motor speed | 0-255 |
+
+Channel 8 only switches the motor on and off: in testing, levels 96, 175 and 255
+all gave the same speed. Channel 9 alone sets the speed.
 
 To try levels directly, use `light.py` with the BC-6's address. Channel 1 must be
 192 or higher:
