@@ -15,7 +15,8 @@ Spot.
 - `interpret.py` (experimental) goes by what it hears: white in silence, brighter
   and more colored when louder, with separate palettes for speaking, music and
   quiet.
-- `beam.py` sets the color, rotation and built-in effects of the BC-6.
+- `beam.py` shows presets on the BC-6, or sets its color, rotation and built-in
+  effects.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -29,6 +30,7 @@ python flow.py forest         # relax
 python react.py               # party
 python analyze.py             # see the bass, vocals and cymbals
 python interpret.py           # present, or see what it makes of a sound
+python beam.py                # BC-6: step through the presets
 ```
 
 Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
@@ -91,11 +93,11 @@ flashes in the display while the light is receiving DMX.
 Quit any other program using the adapter, such as QLC+.
 
 For the BC-6, press MODE until the display shows `d` and a number, then use
-UP/DOWN to set the address. `beam.py` expects address 2.
+UP/DOWN to set the address. `beam.py` expects address 6.
 
 If both lights share a cable, their channels must not overlap. The TCL Spot uses
-5 channels (1-5 at address 1), so set the BC-6 to address 6 or higher and use
-`beam.py -a 6`. Only one script can use the adapter at a time, and it sends 0 to
+5 channels (1-5 at address 1), so address 6 is the lowest that works for the
+BC-6. Only one script can use the adapter at a time, and it sends 0 to
 the other light.
 
 ## light.py
@@ -140,40 +142,99 @@ depends on the light: it may hold the color, go dark or start a built-in program
 
 ## beam.py
 
-For the Eurolite LED BC-6 Beam Effect, at address 2.
+For the Eurolite LED BC-6 Beam Effect, at address 6.
 
 ```
+python beam.py                        # presets, starting with the first
+python beam.py --preset aurora
+python beam.py --preset party --sound
+python beam.py -r 0                   # all presets without the motor
 python beam.py red
 python beam.py red+blue -b 40
 python beam.py all --rotate 20
 python beam.py --fade 10 --rotate 5
-python beam.py --sound
 python beam.py off
 ```
 
+With a `COLOR`, `--fade` or `--blink` it shows just that. Otherwise it shows the
+presets.
+
 | Option | Meaning | Default |
 |---|---|---|
-| `COLOR` | `red`, `green`, `blue`, a mix such as `red+blue`, `all` or `off` | all |
+| `COLOR` | `red`, `green`, `blue`, a mix such as `red+blue`, `all` or `off` | show the presets |
+| `--preset` | Name or number of the preset to start with | 1 |
 | `-b`, `--brightness` | Brightness, 0-100% | 100 |
-| `-r`, `--rotate` | Turn the beams at this speed, 1-100 | 0 (still) |
+| `-r`, `--rotate` | Turn the beams at this speed, 1-100, or 0 for still | 0, or the preset's speed |
 | `--fade` | The light's own color fade at this speed, 1-100 | off |
-| `--blink` | Blink the color | off |
-| `--sound` | Change color to music, using the light's microphone | off |
-| `-a`, `--address` | Light's DMX start address | 2 |
+| `--blink` | Blink the color (all colors if none is given) | off |
+| `--sound` | React to sound with the light's microphone: `blink`, `change` or `own` | off; `blink` if no kind is given |
+| `-a`, `--address` | Light's DMX start address | 6 |
 | `-p`, `-t` | Port and time, as for `light.py` | |
 
 The light has two red LEDs and one each in green, yellow, blue and white. Yellow
 always comes on with green, and white with blue, so the exact colors of
-`light.py` aren't possible.
+`light.py` and of the palettes aren't possible.
 
-`--fade` and `--sound` choose their own colors, so they can't be combined with
-`COLOR` or `-b`. `--fade`, `--blink` and `--sound` can't be combined with each
-other.
+`--fade` chooses its own colors, so it can't be combined with `COLOR` or `-b`.
+The light turns off when the script stops.
 
-**Warning:** the manual doesn't say how fast `--blink` and `--sound` flash. Don't
-use them near people with photosensitive epilepsy.
+### BC-6 presets
 
-Channels, relative to the start address:
+| Key | Action |
+|---|---|
+| Right arrow or space | Next preset; after the last comes the first |
+| Left arrow or backspace | Previous preset |
+| `s` | Next sound mode: off, `blink`, `change`, `own` |
+| `q` or Ctrl-C | Quit |
+
+Each preset describes its settings when it starts.
+
+| # | Name | Colors | Motor |
+|---|---|---|---|
+| 1 | `ember` | Red, swelling 20-60% every 10 seconds | still |
+| 2 | `hearth` | `warm.txt`, 120-second cycle | still |
+| 3 | `woods` | `forest.txt`, 120-second cycle | still |
+| 4 | `ocean` | `cold.txt`, 120-second cycle | still |
+| 5 | `tides` | Red, green and blue each swelling at their own pace | still |
+| 6 | `prism` | The light's own fade, speed 10 | still |
+| 7 | `moonlight` | Blue and white at 40% | 1 |
+| 8 | `aurora` | `aurora.txt`, 60-second cycle | 5 |
+| 9 | `sunset` | `warm.txt`, 60-second cycle | 10 |
+| 10 | `mirrorball` | All colors, steady | 20 |
+| 11 | `carousel` | Red, green and blue, 4 seconds each, blended | 35 |
+| 12 | `party` | The light's own fade, speed 60 | 70 |
+
+The motor can be heard at high speeds. `-r` and `-b` apply to every preset, except
+that `-b` has no effect on `prism` and `party`, where the light sets the
+brightness.
+
+To change or add presets, edit `PRESETS` at the top of `beam.py`.
+
+### BC-6 sound modes
+
+**Warning:** `--sound` and `--blink` may flash quickly, and the manual doesn't say
+how fast. Don't use them near people with photosensitive epilepsy.
+
+`--sound` uses the microphone in the light, not the computer's. It can be added to
+a color, to `--fade` or to any preset, but not to `--blink` or `off`:
+
+| Kind | What the light does | With presets |
+|---|---|---|
+| `blink` | Blinks to the sound | Should keep the colors and motor. May conflict with the light's own fade in `prism` and `party` |
+| `change` | Changes color to the sound | Replaces the colors, so presets differ only in their motor speed |
+| `own` | Runs its own sound program, motor included | Replaces the colors and probably the motor speed, so all presets may look the same |
+
+The modes were tested on the light with all colors on, and `change` with the motor
+at full speed; the combinations with presets are still to be tried.
+
+The microphone isn't very sensitive, so these modes suit loud music. The manual
+lists no sensitivity setting, and its drawing shows no knob. To get a stronger
+reaction, turn the microphone side of the light toward a speaker, or move the two
+closer together.
+
+### BC-6 channels
+
+Relative to the start address:
 
 | Channel | Function | Levels |
 |---|---|---|
@@ -191,7 +252,7 @@ To try levels directly, use `light.py` with the BC-6's address. Channel 1 must b
 192 or higher:
 
 ```
-python light.py --raw 1=255,2=255,7=100 -a 2
+python light.py --raw 1=255,2=255,7=100 -a 6
 ```
 
 The channel table comes from the manual (pages 12 and 22), saved as a PDF in this
