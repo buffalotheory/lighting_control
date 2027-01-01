@@ -1,9 +1,9 @@
 # DMX light control
 
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
-using an Enttec Open DMX USB adapter. `beam.py` controls a second light, a
-Eurolite LED BC-6 Beam Effect (No. 51918806); all other scripts are for the TCL
-Spot.
+using an Enttec Open DMX USB adapter. `beam.py` and `beamshow.py` control a second
+light, a Eurolite LED BC-6 Beam Effect (No. 51918806); all other scripts are for
+the TCL Spot.
 
 - `light.py` sets a static color, strobe, or the light's own sound control.
 - `music.py` makes the brightness follow the sound at the computer's microphone.
@@ -17,6 +17,8 @@ Spot.
   quiet.
 - `beam.py` shows presets on the BC-6, or sets its color, rotation and built-in
   effects.
+- `beamshow.py` makes the BC-6 follow music: bass, midrange and highs light separate
+  beams, and the motor turns faster in busier music.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -31,6 +33,7 @@ python react.py               # party
 python analyze.py             # see the bass, vocals and cymbals
 python interpret.py           # present, or see what it makes of a sound
 python beam.py                # BC-6: step through the presets
+python beamshow.py            # BC-6: follow the music
 ```
 
 Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
@@ -93,7 +96,8 @@ flashes in the display while the light is receiving DMX.
 Quit any other program using the adapter, such as QLC+.
 
 For the BC-6, press MODE until the display shows `d` and a number, then use
-UP/DOWN to set the address. `beam.py` expects address 6.
+UP/DOWN to set the address. `beam.py` and `beamshow.py` expect
+address 6.
 
 If both lights share a cable, their channels must not overlap. The TCL Spot uses
 5 channels (1-5 at address 1), so address 6 is the lowest that works for the
@@ -281,6 +285,75 @@ python light.py --raw 1=255,2=255,7=100 -a 6
 
 The channel table comes from the manual (pages 12 and 22), saved as a PDF in this
 folder. Only the German part mentions yellow and white.
+
+## beamshow.py
+
+```
+python beamshow.py
+python beamshow.py --separation 80
+python beamshow.py --motor 30-70
+python beamshow.py -r 95
+```
+
+This makes the BC-6 follow music at the computer's microphone. It splits the sound
+into the same three ranges as `analyze.py`, each with its own beams:
+
+| Range | Beams |
+|---|---|
+| bass | red |
+| mid | green and yellow |
+| high | blue and white |
+
+In silence, the last colors stay on as a dim glow and the motor stops.
+
+**Warning:** the beams can flicker quickly between strong colors, which can trigger
+seizures in people with photosensitive epilepsy. Each color is limited to about
+three large flashes a second, but together they can change more often. A higher
+`--smooth` is gentler.
+
+So far, the script has only been tested with simulated music, so its motor settings
+may still need adjusting.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--motor` | Slowest and fastest automatic motor speed, 1-100 | 20-95 |
+| `-r`, `--rotate` | Keep the motor at this speed, 0-100, where 0 is still; can't be combined with `--motor` | automatic |
+| `-a`, `--address` | DMX start address | 6 |
+| `-s`, `--bass`, `--mid`, `--high`, `--separation`, `--smooth`, `--min` | As for `analyze.py` | |
+| `-b`, `-d`, `-p`, `-t` | As for `music.py` | |
+
+| Key | Action |
+|---|---|
+| Up or down arrow | Set the motor speed yourself, in steps of 1 |
+| `a` | Make the motor speed automatic again |
+| `m` | Stop or start the motor |
+| `q` or Ctrl-C | Quit |
+
+While running, it shows the same bars as `analyze.py`, with the motor speed below.
+
+### Automatic motor speed
+
+The speed follows how many new sounds, such as drum beats and notes, start each
+second. Loudness alone isn't enough: the script adapts to quiet music, so a calm
+song would turn the motor just as fast. Music that gets much quieter also slows the
+motor, and speeds between 75 and 85 are skipped because the motor can be loud there.
+
+The microphone can hear the motor, which could then keep itself going after the music
+ends. So when the sound drops a lot or has almost no new sounds, the motor pauses for
+about a second to listen. In very calm music, this can happen about every 30 seconds.
+After the music ends, the motor can take about 10 seconds to stop, or longer if it is
+as loud as the music at the microphone; moving the microphone away from the light
+helps.
+
+To adjust this, change the settings at the top of `beamshow.py`:
+
+- `BUSY`: new sounds per second for the slowest and fastest speeds. Lower the second
+  number if the motor is too slow in lively music, and raise it if too fast.
+- `NOISY_SPEEDS`: the speeds to skip.
+- `BUSY_SECONDS` and `SPEED_CHANGE`: how quickly the motor follows the music.
+
+The tips under Tuning in the `analyze.py` section apply here too, except for the
+options that change the frequency ranges.
 
 ## music.py
 
