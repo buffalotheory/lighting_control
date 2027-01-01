@@ -1,7 +1,9 @@
 # DMX light control
 
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
-using an Enttec Open DMX USB adapter.
+using an Enttec Open DMX USB adapter. `beam.py` controls a second light, a
+Eurolite LED BC-6 Beam Effect (No. 51918806); all other scripts are for the TCL
+Spot.
 
 - `light.py` sets a static color, strobe, or the light's own sound control.
 - `music.py` makes the brightness follow the sound at the computer's microphone.
@@ -9,9 +11,11 @@ using an Enttec Open DMX USB adapter.
   brightness swells gently with the sound.
 - `react.py` is lively: colors change faster as the music gets louder and busier,
   and each beat pushes them on.
+- `analyze.py` shows the bass, midrange and highs of music in separate colors.
 - `interpret.py` (experimental) goes by what it hears: white in silence, brighter
   and more colored when louder, with separate palettes for speaking, music and
   quiet.
+- `beam.py` sets the color, rotation and built-in effects of the BC-6.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -23,6 +27,7 @@ Quick start, once set up:
 python light.py red -t 5      # check that the light responds
 python flow.py forest         # relax
 python react.py               # party
+python analyze.py             # see the bass, vocals and cymbals
 python interpret.py           # present, or see what it makes of a sound
 ```
 
@@ -85,6 +90,14 @@ flashes in the display while the light is receiving DMX.
 
 Quit any other program using the adapter, such as QLC+.
 
+For the BC-6, press MODE until the display shows `d` and a number, then use
+UP/DOWN to set the address. `beam.py` expects address 2.
+
+If both lights share a cable, their channels must not overlap. The TCL Spot uses
+5 channels (1-5 at address 1), so set the BC-6 to address 6 or higher and use
+`beam.py -a 6`. Only one script can use the adapter at a time, and it sends 0 to
+the other light.
+
 ## light.py
 
 ```
@@ -124,6 +137,65 @@ purple, pink.
 
 The command keeps sending until it is stopped. What the light does after that
 depends on the light: it may hold the color, go dark or start a built-in program.
+
+## beam.py
+
+For the Eurolite LED BC-6 Beam Effect, at address 2.
+
+```
+python beam.py red
+python beam.py red+blue -b 40
+python beam.py all --rotate 20
+python beam.py --fade 10 --rotate 5
+python beam.py --sound
+python beam.py off
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `COLOR` | `red`, `green`, `blue`, a mix such as `red+blue`, `all` or `off` | all |
+| `-b`, `--brightness` | Brightness, 0-100% | 100 |
+| `-r`, `--rotate` | Turn the beams at this speed, 1-100 | 0 (still) |
+| `--fade` | The light's own color fade at this speed, 1-100 | off |
+| `--blink` | Blink the color | off |
+| `--sound` | Change color to music, using the light's microphone | off |
+| `-a`, `--address` | Light's DMX start address | 2 |
+| `-p`, `-t` | Port and time, as for `light.py` | |
+
+The light has two red LEDs and one each in green, yellow, blue and white. Yellow
+always comes on with green, and white with blue, so the exact colors of
+`light.py` aren't possible.
+
+`--fade` and `--sound` choose their own colors, so they can't be combined with
+`COLOR` or `-b`. `--fade`, `--blink` and `--sound` can't be combined with each
+other.
+
+**Warning:** the manual doesn't say how fast `--blink` and `--sound` flash. Don't
+use them near people with photosensitive epilepsy.
+
+Channels, relative to the start address:
+
+| Channel | Function | Levels |
+|---|---|---|
+| 1 | Mode | 0-63 off, 64-127 sound, 128-191 automatic, 192-255 DMX |
+| 2 | Red | 0-255 |
+| 3 | Green and yellow | 0-255 |
+| 4 | Blue and white | 0-255 |
+| 5 | Color programs | 0-3 off, 4-31 color selection, 32-127 color change, 128-255 color change to sound |
+| 6 | Blink | 0-63 off, 64-191 automatic, 192-255 to sound |
+| 7 | Fade | 0-15 off, 16-223 slow to fast, 224-255 to sound |
+| 8 | Motor | 0-95 still, 96-255 turning |
+| 9 | Motor speed | 0-255 |
+
+To try levels directly, use `light.py` with the BC-6's address. Channel 1 must be
+192 or higher:
+
+```
+python light.py --raw 1=255,2=255,7=100 -a 2
+```
+
+The channel table comes from the manual (pages 12 and 22), saved as a PDF in this
+folder. Only the German part mentions yellow and white.
 
 ## music.py
 
@@ -230,6 +302,87 @@ While running, it shows the volume, the energy, `BEAT` when it hears one, and th
 brightness. The settings for color movement, energy and beat detection are at the
 top of `react.py`.
 
+## analyze.py
+
+```
+python analyze.py
+python analyze.py ambient
+python analyze.py --smooth 50
+python analyze.py --high 70 --mid 40
+python analyze.py --mid 0 --high 0
+```
+
+The script splits the sound into three ranges and gives each its own color:
+
+| Range | Frequencies | Mostly | Color |
+|---|---|---|---|
+| bass | 40-200 Hz | bass guitar, kick drum | red |
+| mid | 300-3000 Hz | vocals, but also guitar, piano and snare | green |
+| high | 6000-16000 Hz | cymbals, hi-hats, and "s" sounds | blue |
+
+It hears ranges, not instruments, so instruments that share a range share a color.
+A held note glows, and a new hit stands out above it.
+
+**Warning:** at low `--smooth` settings, the light flickers quickly between strong
+colors, which can trigger seizures in people with photosensitive epilepsy. Each
+color is limited to about three large flashes a second, but together they can change
+more often.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `PRESET` | `ambient`: a slow, calm glow, the same as `--smooth 80 --min 25` | none |
+| `--smooth` | How gently the light changes, 0-100; see below | 20 |
+| `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself, separately for each range |
+| `--bass`, `--mid`, `--high` | Sensitivity of one range, 0-100; 0 turns it off | 50 |
+| `--separation` | How much the strongest range holds back the others, 0-100; higher gives purer colors, 0 a plain mix | 50 |
+| `--colors` | Colors for bass, mid and high | red,green,blue |
+| `--bass-range`, `--mid-range`, `--high-range` | Frequencies of a range in Hz | as above |
+| `--min` | Brightness during silence, 0-100% | a tenth of `-b` |
+| `--balance` | See Color balance below | 70,45,100 |
+| `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
+
+### Smoothness
+
+| `--smooth` | Effect |
+|---|---|
+| 0 | Most responsive: every hit is separate |
+| 20 | Lively, the default |
+| 40-60 | Softer: hits blend, and the color follows the last second or so |
+| 80 | Calm: brightness swells, and colors change over a second or more; used by `ambient` |
+| 100 | Ambient: a slow glow that takes several seconds to change or fade |
+
+At higher settings, the color shows which ranges have been strongest lately, rather
+than single hits.
+
+Options given with a preset take priority, so `python analyze.py ambient --smooth 100`
+is slower still. To change or add presets, edit `PRESETS` at the top of `analyze.py`.
+
+### Display
+
+While running, it shows a bar for each range:
+
+```
+bass     40-200 Hz  -31 dB [##############             ] HIT light  72%
+mid    300-3000 Hz  -38 dB [#####################      ]     light  85%
+high 6000-16000 Hz  -52 dB [###                        ]     light  20%
+```
+
+The bar is how strongly the range is heard, `HIT` marks a sudden sound, and `light`
+is how much of its color is sent. The display needs no desktop: it works on a text
+console, over SSH and in tmux. It needs about 60 columns to show everything.
+
+### Tuning
+
+- Start the script about 5 seconds before the music, so that it can learn steady
+  background noise, such as a fan. The light may glow until then.
+- To check what a range hears, turn the other two off with 0.
+- Each range adapts to its own volume, which evens out a microphone that is weak in
+  the bass or highs. If a range stays empty anyway, move it to where the microphone
+  still hears something, such as `--bass-range 80-300` or `--high-range 4000-8000`.
+- After a big drop in volume, it takes 10-20 seconds to adapt.
+
+The fade times, flash limit and all other settings are at the top of `analyze.py`.
+
 ## interpret.py
 
 This script is experimental, and its settings may still change.
@@ -244,7 +397,7 @@ python interpret.py large-room
 python interpret.py --music aurora --speaking forest
 ```
 
-The other scripts move through their colors with time. Here everything comes from
+`flow.py` and `react.py` move through their colors with time. Here everything comes from
 the sound, so similar sound gives similar light:
 
 - **Loudness** sets the brightness and the amount of color. Silence is white at a
