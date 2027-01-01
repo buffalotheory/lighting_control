@@ -67,8 +67,6 @@ PRESETS = [
     ("carousel1",   None, "steps", ["red", "green", "blue"], 1),
     ("carousel2",   None, "steps", ["red", "green", "blue"], 2),
     ("carousel4",   None, "steps", ["red", "green", "blue"], 4),
-    ("party10",      None, "own fade", 10),
-    ("party20",      None, "own fade", 20),
     ("party60",      None, "own fade", 60),
     ("party99",      None, "own fade", 99),
 ]

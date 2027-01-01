@@ -150,8 +150,8 @@ For the Eurolite LED BC-6 Beam Effect, at address 6.
 
 ```
 python beam.py                        # presets, starting with the first
-python beam.py --preset aurora
-python beam.py --preset party --sound
+python beam.py --preset aurora30
+python beam.py --preset party60 --sound
 python beam.py -r 0                   # presets without the motor, until you start it
 python beam.py red
 python beam.py red+blue -b 40
@@ -215,12 +215,17 @@ still because its speed is 0, `m` starts it at the last speed used.
 | 4 | `ocean` | `cold.txt`, 60-second cycle |
 | 5 | `cold3` | `cold.txt`, 10-second cycle |
 | 6 | `tides` | Red, green and blue each swelling at their own pace |
-| 7 | `prism` | The light's own fade, speed 10 |
-| 8 | `moonlight` | Blue and white at 40% |
-| 9 | `aurora` | `aurora.txt`, 60-second cycle |
-| 10 | `mirrorball` | All colors, steady |
-| 11 | `carousel` | Red, green and blue, 4 seconds each, blended |
-| 12 | `party` | The light's own fade, speed 60 |
+| 7 | `prism10` | The light's own fade, speed 10 |
+| 8 | `prism20` | The light's own fade, speed 20 |
+| 9 | `moonlight` | Blue and white at 40% |
+| 10 | `aurora10` | `aurora.txt`, 10-second cycle |
+| 11 | `aurora30` | `aurora.txt`, 30-second cycle |
+| 12 | `mirrorball100` | All colors, steady at 100% |
+| 13 | `carousel1` | Red, green and blue, 1 second each, blended |
+| 14 | `carousel2` | The same, 2 seconds each |
+| 15 | `carousel4` | The same, 4 seconds each |
+| 16 | `party60` | The light's own fade, speed 60 |
+| 17 | `party99` | The light's own fade, speed 99 |
 
 None of them sets a motor speed at the moment, so start the motor with `m`, the up
 arrow or `-r`.
@@ -228,8 +233,8 @@ arrow or `-r`.
 The motor is louder at some speeds than others. In testing, 90 was quiet, 70 fairly
 good, and 80 loud at times. Speed 100 is the fastest possible, since it already
 sends the highest DMX level, 255. `-r` and `-b` apply to every preset, except
-that `-b` has no effect on `prism` and `party`, where the light sets the
-brightness.
+that `-b` has no effect on the `prism` and `party` presets, where the light sets
+the brightness.
 
 To change or add presets, edit `PRESETS` at the top of `beam.py`.
 
@@ -243,7 +248,7 @@ a color, to `--fade` or to any preset, but not to `--blink` or `off`:
 
 | Kind | What the light does | With presets |
 |---|---|---|
-| `blink` | Blinks to the sound | Should keep the colors and motor. May conflict with the light's own fade in `prism` and `party` |
+| `blink` | Blinks to the sound | Should keep the colors and motor. May conflict with the light's own fade in the `prism` and `party` presets |
 | `change` | Changes color to the sound | Replaces the colors, so all presets look the same unless they set a motor speed |
 | `own` | Runs its own sound program, motor included | Replaces the colors and probably the motor speed, so all presets may look the same |
 
@@ -283,8 +288,8 @@ To try levels directly, use `light.py` with the BC-6's address. Channel 1 must b
 python light.py --raw 1=255,2=255,7=100 -a 6
 ```
 
-The channel table comes from the manual (pages 12 and 22), saved as a PDF in this
-folder. Only the German part mentions yellow and white.
+The channel table comes from the manual (pages 12 and 22), saved as a PDF in
+`manuals/`. Only the German part mentions yellow and white.
 
 ## beamshow.py
 
@@ -311,8 +316,7 @@ seizures in people with photosensitive epilepsy. Each color is limited to about
 three large flashes a second, but together they can change more often. A higher
 `--smooth` is gentler.
 
-So far, the script has only been tested with simulated music, so its motor settings
-may still need adjusting.
+The default settings have been tried with real music on the light and work well.
 
 | Option | Meaning | Default |
 |---|---|---|
@@ -846,4 +850,4 @@ To use it without a computer, press MENU on the light until the display shows
 `A4`. To return to DMX mode, press MENU until it shows `d001`.
 
 The channel table and menu steps come from the manual (pages 19-22), saved as a
-PDF in this folder.
+PDF in `manuals/`.
