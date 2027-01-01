@@ -184,17 +184,25 @@ The light turns off when the script stops.
 |---|---|
 | Right arrow or space | Next preset; after the last comes the first |
 | Left arrow or backspace | Previous preset |
+| Up or down arrow | Motor speed up or down by 1, from 0 (still) to 100; hold to repeat |
+| `m` | Stop or start the motor |
 | `s` | Next sound mode: off, `blink`, `change`, `own` |
 | `q` or Ctrl-C | Quit |
 
 Each preset describes its settings when it starts.
 
+Changing presets sets the motor to the new preset's speed, so changes made with the
+arrows aren't kept. To keep a speed, enter it in `PRESETS`. A motor stopped with `m`
+stays stopped in the next presets too, until `m` is pressed again; meanwhile the
+arrows change the speed it will start at. If the motor is only still because its
+speed is 0, `m` starts it at the last preset's speed.
+
 | # | Name | Colors | Motor |
 |---|---|---|---|
-| 1 | `ember` | Red, swelling 20-60% every 10 seconds | still |
-| 2 | `hearth` | `warm.txt`, 120-second cycle | still |
-| 3 | `woods` | `forest.txt`, 120-second cycle | still |
-| 4 | `ocean` | `cold.txt`, 120-second cycle | still |
+| 1 | `ember` | Red, swelling 40-60% every 20 seconds | still |
+| 2 | `hearth` | `warm.txt`, 60-second cycle | still |
+| 3 | `woods` | `forest.txt`, 60-second cycle | still |
+| 4 | `ocean` | `cold.txt`, 60-second cycle | still |
 | 5 | `tides` | Red, green and blue each swelling at their own pace | still |
 | 6 | `prism` | The light's own fade, speed 10 | still |
 | 7 | `moonlight` | Blue and white at 40% | 1 |
@@ -203,8 +211,15 @@ Each preset describes its settings when it starts.
 | 10 | `mirrorball` | All colors, steady | 20 |
 | 11 | `carousel` | Red, green and blue, 4 seconds each, blended | 35 |
 | 12 | `party` | The light's own fade, speed 60 | 70 |
+| 13 | `carousel2` | Red, green and blue, 3 seconds each, blended | 80 |
+| 14 | `aurora2` | `aurora.txt`, 40-second cycle | 90 |
+| 15 | `sunset2` | `warm.txt`, 40-second cycle | 90 |
+| 16 | `forest2` | `forest.txt`, 40-second cycle | 90 |
+| 17 | `cold2` | `cold.txt`, 40-second cycle | 90 |
+| 18 | `cold3` | `cold.txt`, 10-second cycle | 99 |
 
-The motor can be heard at high speeds. `-r` and `-b` apply to every preset, except
+The motor is louder at some speeds than others. In testing, 90 was quiet, 70 fairly
+good, and 80 loud at times. `-r` and `-b` apply to every preset, except
 that `-b` has no effect on `prism` and `party`, where the light sets the
 brightness.
 

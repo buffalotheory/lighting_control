@@ -63,7 +63,7 @@ PRESETS = [
     ("mirrorball", 20, "steady", "all", 100),
     ("carousel",   35, "steps", ["red", "green", "blue"], 4),
     ("party",      70, "own fade", 60),
-    ("carousel2",  80, "steps", ["red", "green", "blue"], 4),
+    ("carousel2",  80, "steps", ["red", "green", "blue"], 3),
     ("aurora2",    90, "palette", "aurora", 40),
     ("sunset2",    90, "palette", "warm", 40),
     ("forest2",    90, "palette", "forest", 40),
@@ -71,6 +71,9 @@ PRESETS = [
     ("cold3",      99, "palette", "cold", 10),
 ]
 # ----------------------------------------------------------------------------
+
+# Speed for the m key when no preset so far has used the motor.
+START_SPEED = 70
 
 SOUND_KINDS = {
     "blink": "the light blinks to the sound",
@@ -84,6 +87,8 @@ SOUND_KINDS = {
 KEYS = {
     "\x1b[C": "next", "\x1bOC": "next", " ": "next",
     "\x1b[D": "back", "\x1bOD": "back", "\x7f": "back", "\x08": "back",
+    "\x1b[A": "faster", "\x1bOA": "faster",
+    "\x1b[B": "slower", "\x1bOB": "slower", "m": "motor", "M": "motor",
     "s": "sound", "S": "sound", "q": "quit", "Q": "quit",
 }
 
@@ -238,18 +243,32 @@ class Show:
         self.sound = args.sound
         self.address = args.address
         self.started = None
+        self.speed = 0             # starts at the preset's speed
+        self.stopped = False       # by the m key; lasts across presets
+        self.last_speed = START_SPEED  # for m when the speed is 0
+        self.line_open = False     # a motor line is waiting to be updated
 
-    def motor(self):
-        if self.rotate is None:
-            return self.presets[self.index].motor
-        return self.rotate
+    def motor_text(self):
+        if self.stopped:
+            return ("motor stopped; m starts it at speed "
+                    f"{self.speed or self.last_speed}")
+        return f"motor speed {self.speed}" if self.speed else "motor still"
+
+    def show_motor(self):
+        """Show the motor speed, replacing the line that showed it before."""
+        print(f"\r       {self.motor_text():45}", end="", flush=True)
+        self.line_open = True
+
+    def end_line(self):
+        if self.line_open:
+            print()
+            self.line_open = False
 
     def describe(self):
+        self.end_line()
         preset = self.presets[self.index]
-        motor = self.motor()
         text = (f"{self.index + 1:2}/{len(self.presets)}  {preset.name}: "
-                f"{preset.look}; "
-                + (f"motor speed {motor}" if motor else "motor still"))
+                f"{preset.look}; {self.motor_text()}")
         if self.brightness != 100 and preset.fade is None:
             text += f"; brightness {self.brightness:g}%"
         print(text)
@@ -260,33 +279,63 @@ class Show:
     def move(self, steps):
         self.index = (self.index + steps) % len(self.presets)
         self.started = time.monotonic()
+        self.speed = (self.presets[self.index].motor if self.rotate is None
+                      else self.rotate)
+        self.last_speed = self.speed or self.last_speed
         self.describe()
+
+    def change_speed(self, change):
+        self.speed = min(100, max(0, self.speed + change))
+
+    def switch_motor(self):
+        """Stop the motor if it is turning, otherwise start it."""
+        if self.speed and not self.stopped:
+            self.stopped = True
+        else:
+            self.stopped = False
+            self.speed = self.speed or self.last_speed
 
     def next_sound(self):
         kinds = [None, *SOUND_KINDS]
         self.sound = kinds[(kinds.index(self.sound) + 1) % len(kinds)]
         if self.sound is None:
+            self.end_line()
             print("       sound off")
         self.describe()
 
     def press(self, typed):
         """React to what was typed since the last frame."""
+        motor_changed = False
         for key in re.findall(r"\x1b[\[O][0-9;]*[A-Za-z~]|.", typed, re.DOTALL):
             action = KEYS.get(key)
             if action == "next":
                 self.move(1)
+                motor_changed = False
             elif action == "back":
                 self.move(-1)
+                motor_changed = False
+            elif action == "faster":
+                self.change_speed(1)
+                motor_changed = True
+            elif action == "slower":
+                self.change_speed(-1)
+                motor_changed = True
+            elif action == "motor":
+                self.switch_motor()
+                motor_changed = True
             elif action == "sound":
                 self.next_sound()
             elif action == "quit":
                 raise KeyboardInterrupt
+        if motor_changed:
+            self.show_motor()
 
     def frame(self):
         if self.started is None:
             self.move(0)
         levels = self.presets[self.index].levels(
-            time.monotonic() - self.started, self.brightness, self.motor())
+            time.monotonic() - self.started, self.brightness,
+            0 if self.stopped else self.speed)
         return light.build_frame(add_sound(levels, self.sound), self.address)
 
 
@@ -300,7 +349,8 @@ def run_show(port, args):
     import termios  # not available on Windows
     import tty
     print("Right arrow or space: next   Left arrow or backspace: previous\n"
-          "s: change the sound mode    q: quit\n")
+          "Up/down arrow: motor speed   m: stop or start the motor\n"
+          "s: change the sound mode     q: quit\n")
     keyboard = sys.stdin.fileno()
 
     def next_frame():
