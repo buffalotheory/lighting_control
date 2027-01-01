@@ -2,8 +2,8 @@
 
 Controls a Eurolite LED PARty TCL Spot (No. 42110193) from the command line,
 using an Enttec Open DMX USB adapter. `beam.py` and `beamshow.py` control a second
-light, a Eurolite LED BC-6 Beam Effect (No. 51918806); all other scripts are for
-the TCL Spot.
+light, a Eurolite LED BC-6 Beam Effect (No. 51918806), and `lightshow.py` controls
+both together. All other scripts are for the TCL Spot.
 
 - `light.py` sets a static color, strobe, or the light's own sound control.
 - `music.py` makes the brightness follow the sound at the computer's microphone.
@@ -19,6 +19,7 @@ the TCL Spot.
   effects.
 - `beamshow.py` makes the BC-6 follow music: bass, midrange and highs light separate
   beams, and the motor turns faster in busier music.
+- `lightshow.py` makes both lights follow music together, in five scenes.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -34,12 +35,14 @@ python analyze.py             # see the bass, vocals and cymbals
 python interpret.py           # present, or see what it makes of a sound
 python beam.py                # BC-6: step through the presets
 python beamshow.py            # BC-6: follow the music
+python lightshow.py           # both lights: follow the music
 ```
 
 Here and below, `python` stands for `~/dmxtest/bin/python` on macOS or `python3`
 on Linux.
 
 For a guided tour, from a single color to the `interpret.py` presets, see `demo.md`.
+For the rules that turn sound into light in `lightshow.py`, see `algorithms.md`.
 
 ## Setup
 
@@ -96,13 +99,13 @@ flashes in the display while the light is receiving DMX.
 Quit any other program using the adapter, such as QLC+.
 
 For the BC-6, press MODE until the display shows `d` and a number, then use
-UP/DOWN to set the address. `beam.py` and `beamshow.py` expect
-address 6.
+UP/DOWN to set the address. `beam.py`, `beamshow.py` and
+`lightshow.py` expect address 6.
 
 If both lights share a cable, their channels must not overlap. The TCL Spot uses
 5 channels (1-5 at address 1), so address 6 is the lowest that works for the
-BC-6. Only one script can use the adapter at a time, and it sends 0 to
-the other light.
+BC-6. Only one script can use the adapter at a time. `lightshow.py` controls both
+lights; every other script sends 0 to the other light.
 
 ## light.py
 
@@ -358,6 +361,83 @@ To adjust this, change the settings at the top of `beamshow.py`:
 
 The tips under Tuning in the `analyze.py` section apply here too, except for the
 options that change the frequency ranges.
+
+## lightshow.py
+
+```
+python lightshow.py
+python lightshow.py --scene layers
+python lightshow.py --no-test --motor 30-70
+```
+
+Both lights follow music at the computer's microphone: the TCL Spot fills the room
+with color, and the BC-6 adds moving beams. The TCL Spot has to be at address 1 and
+the BC-6 at address 6, unless you use the address options.
+
+At the start, the script explains how to set the addresses. It then lights the spot
+red and the BC-6 blue for 4 seconds each, so that you can see whether each responds.
+Any key skips this. If the adapter is missing or can't be used, it says what to do.
+
+**Warning:** the lights can flicker quickly between strong colors, which can trigger
+seizures in people with photosensitive epilepsy. Each color is limited to about three
+large flashes a second, but together they can change more often.
+
+| # | Scene | What happens |
+|---|---|---|
+| 1 | `unison` | Both lights show the same colors |
+| 2 | `opposites` | The spot fills in the colors that the beams leave dark |
+| 3 | `layers` | Slow color from the spot, lively beams on top |
+| 4 | `split` | The spot has the bass, the beams midrange and crashes |
+| 5 | `duel` | The lights take turns leading |
+
+Scenes change by themselves after about 40 seconds of music. Duel is only used while
+there is a regular beat, unless you choose it yourself.
+
+In every scene:
+
+- **Crashes:** the blue and white beams stay nearly dark, and flash on cymbal crashes.
+- **Motor:** it runs only while there is a regular beat, which takes about 5 seconds of
+  music to find, and turns faster in busier music.
+- **Break and drop:** when a steady beat loses its bass, the motor stops and the beams
+  dim. When the bass returns, both lights come on fully.
+
+| Key | Action |
+|---|---|
+| `1`-`5` | Choose a scene, and stay in it |
+| Right arrow or space, left arrow or backspace | Next or previous scene, and stay in it |
+| `0` | Change scenes automatically again |
+| `+`, `-` | Brightness, in steps of 10% |
+| `c` | Swap the colors around; on the BC-6 only red and green |
+| `b` | Blackout on or off |
+| Up or down arrow | Set the motor speed yourself, in steps of 1 |
+| `a` | Make the motor automatic again |
+| `m` | Stop or start the motor |
+| `d` | Break and drop on or off |
+| `t` | Test the addresses again |
+| `h` | Show the list of commands |
+| `q` or Ctrl-C | Quit |
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--scene` | Stay in this scene, by name or number | automatic |
+| `--no-test` | Start without testing the addresses | |
+| `--spot-address`, `--beam-address` | DMX start address of the TCL Spot and the BC-6 | 1 and 6 |
+| `--min` | Brightness during silence, as a share of `-b` | 10 |
+| `--motor`, `-r` | As for `beamshow.py` | |
+| `-s`, `--bass`, `--mid`, `--high`, `--separation`, `--smooth` | As for `analyze.py` | |
+| `-b`, `-d`, `-p`, `-t` | As for `music.py` | |
+
+Below the same bars as in `analyze.py`, it shows the beat it has found, how loud the
+highs must be for a crash, the scene and the motor:
+
+```
+beat 120 BPM, 98% sure | a crash needs -38 dB in the highs
+1 unison, automatic | 100% | motor speed 62, automatic
+```
+
+If there are too few flashes on crashes, lower `CRASH_DB` at the top of `lightshow.py`;
+if there are too many, raise it. `algorithms.md` explains all the rules and their
+settings, and which have been tested on the real lights.
 
 ## music.py
 

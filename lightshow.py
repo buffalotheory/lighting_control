@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
-"""Make two DMX lights follow music together, at the computer's microphone.
+"""Make two DMX lights follow music together, from the microphone or from files.
 
 A Eurolite LED PARty TCL Spot fills the room with color, while a Eurolite LED
 BC-6 Beam Effect adds moving beams. Scenes decide how the two share the music.
+The rules behind it are described in algorithms.md.
 """
 
 import argparse
+import collections
 import contextlib
 import errno
+import math
 import os
+import queue
 import re
 import select
+import shutil
+import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 import analyze
 import beam
 import beamshow
 import flow
+import interpret
 import light
 import music
 import react
@@ -33,8 +42,34 @@ BLEND_SECONDS = 1.0        # length of the change from one scene to the next
 WASH_SMOOTH = 80           # --smooth of the slow color in "layers" and breaks
 DUEL_BEATS = 8             # in "duel", bass beats before the other light leads,
 DUEL_SECONDS = (2, 8)      # but at least and at most this long
-DUEL_REST = 0.12           # brightness of the light that isn't leading
+DUEL_REST = 0.4            # brightness of the light that isn't leading
 SPOT_GLOW = 0.08           # least brightness of the spot in "split"
+# ----------------------------------------------------------------------------
+
+# --- Regular beat -----------------------------------------------------------
+# The beat is found with the method of interpret.py, which says how sure it is.
+BEAT_SURE = 0.5            # the motor starts when it is at least this sure,
+BEAT_LOST = 0.25           # and stops when it has been less sure than this
+BEAT_LOST_SECONDS = 3      # for this long
+DROP_TRUST_SECONDS = 8     # after a drop, the beat is taken for granted this long
+FLOOR_RISE_DB = 1          # how fast the background level is raised, per second
+# ----------------------------------------------------------------------------
+
+# --- Crashes ----------------------------------------------------------------
+# The blue and white beams are kept for cymbal crashes: moments when the highs
+# jump far above what they usually reach.
+CRASH_SECONDS = 8          # the recent music that sets what is usual
+CRASH_USUAL = 90           # percent of that time, the highs are below "usual"
+CRASH_DB = 5               # how far above usual a crash must be
+CRASH_JUMP_DB = 8          # and how far above a moment earlier
+CRASH_GAP_SECONDS = 1      # shortest time between two crashes
+CRASH_LEARN_SECONDS = 2    # music to hear first
+# A crash rings on, while a hi-hat or a dropped spoon is over at once. So the flash
+# starts small, and becomes full only if the sound is still there a moment later.
+CRASH_RING = (0.1, 6)      # seconds later, and the most it may have fallen in dB
+CRASH_START = 0.3          # brightness of the small flash
+CRASH_FADES = (0.25, 0.9)  # seconds to fade: after short and after ringing ones
+OTHER_HIGHS = 0.1          # brightness of the blue and white beams otherwise
 # ----------------------------------------------------------------------------
 
 # --- Break and drop ---------------------------------------------------------
@@ -46,6 +81,12 @@ BREAK_AFTER_SECONDS = 2.5  # time without a bass beat that starts a break
 LONGEST_BREAK = 16         # after this, the show carries on without the bass
 BREAK_BEAMS = 0.25         # brightness of the beams in a break
 DROP_SECONDS = 2.5         # how long the burst of light takes to fade
+# ----------------------------------------------------------------------------
+
+# --- Playing files ----------------------------------------------------------
+PLAY_RATE = 48000          # samples per second sent to the speakers
+PLAY_AHEAD_SECONDS = 2     # how much sound is kept ready
+LIGHT_SECONDS = 0.03       # head start that the lights need to be on time
 # ----------------------------------------------------------------------------
 
 CHECK_SECONDS = 4          # length of each step of the address check
@@ -61,6 +102,9 @@ Commands
   t              test the addresses    h         show this list
   q              quit
 """
+PLAY_COMMANDS = """\
+  p              pause/resume          n         next song
+"""
 
 KEYS = {
     "\x1b[C": "next", "\x1bOC": "next", " ": "next",
@@ -70,8 +114,12 @@ KEYS = {
     "a": "automatic", "m": "motor", "0": "auto scenes",
     "+": "brighter", "=": "brighter", "-": "dimmer", "_": "dimmer",
     "c": "colors", "b": "blackout", "d": "drop", "t": "test", "h": "help",
-    "?": "help", "q": "quit",
+    "?": "help", "q": "quit", "p": "pause", "n": "skip",
 }
+
+
+class MusicEnded(Exception):
+    """All files have been played."""
 
 
 class AdapterError(Exception):
@@ -110,9 +158,10 @@ SCENES = [
     ("unison", unison, "both lights show the same colors"),
     ("opposites", opposites, "the spot fills in the colors that the beams leave dark"),
     ("layers", layers, "slow color from the spot, lively beams on top"),
-    ("split", split, "the spot has the bass, the beams midrange and highs"),
+    ("split", split, "the spot has the bass, the beams midrange and crashes"),
     ("duel", duel, "the lights take turns leading"),
 ]
+DUEL = [scene[0] for scene in SCENES].index("duel")  # needs a beat
 KEYS.update({str(number): number - 1 for number in range(1, len(SCENES) + 1)})
 # ----------------------------------------------------------------------------
 
@@ -130,6 +179,329 @@ class Beat:
             self.ready = False
             return True
         return False
+
+
+class Listener(analyze.Listener):
+    """Also keeps narrow bands of every block of sound, to find the beat."""
+
+    def set_rate(self, rate):
+        super().set_rate(rate)
+        np = self.numpy
+        self.rate = rate
+        hz = np.fft.rfftfreq(len(self.window), 1 / rate)
+        self.band_starts = np.searchsorted(hz, interpret.BAND_EDGES)
+        self.blocks = collections.deque(maxlen=20)
+
+    def callback(self, samples, frames, time_info, status):
+        super().callback(samples, frames, time_info, status)
+        np = self.numpy
+        shaped = (self.window - self.window.mean()) * self.shape
+        power = abs(np.fft.rfft(shaped)) ** 2 * self.scale
+        totals = np.concatenate(([0], np.cumsum(power)))
+        bands = np.maximum(0, np.diff(totals[self.band_starts]))
+        with self.lock:
+            self.blocks.append((bands, frames / self.rate))
+
+    def take_blocks(self):
+        with self.lock:
+            blocks = list(self.blocks)
+            self.blocks.clear()
+            return blocks
+
+
+class Tempo:
+    """Follows the regular beat of the music, if it has one."""
+
+    def __init__(self, numpy):
+        self.numpy = numpy
+        self.pulse = interpret.Pulse(numpy)
+        self.floor = None          # quietest recent level of each band
+        self.sure = 0.0            # 0-1
+
+    def update(self, blocks, elapsed):
+        for bands, seconds in blocks:
+            if self.floor is None:
+                self.floor = bands + 1e-12
+            # Small changes in background noise shouldn't count as sounds.
+            self.floor = self.numpy.minimum(
+                bands + 1e-12, self.floor * 10 ** (FLOOR_RISE_DB * seconds / 10))
+            self.pulse.hear(bands, 4 * self.floor, seconds)
+        self.sure = self.pulse.update(0, elapsed)[0]
+
+    def text(self):
+        if self.sure < BEAT_LOST:
+            return "no regular beat"
+        return (f"beat {60 / self.pulse.period:.0f} BPM, "
+                f"{self.sure * 100:.0f}% sure")
+
+
+class Crash:
+    """Notices cymbal crashes, and gives the brightness of their flash."""
+
+    def __init__(self, numpy):
+        self.numpy = numpy
+        self.levels = collections.deque()  # (time, dB) of the highs
+        self.clock = 0.0
+        self.since = CRASH_GAP_SECONDS
+        self.flash = 0.0
+        self.peak = self.needed = music.SILENCE_DB
+        self.fade = CRASH_FADES[0]
+        self.checked = True
+        self.ringing = False       # the last flash was for a real crash
+
+    def update(self, db, heard, elapsed):
+        """Return the flash, 0-1, for the volume and strength of the highs."""
+        self.clock += elapsed
+        self.since += elapsed
+        self.flash *= math.exp(-elapsed / self.fade)
+        before = [level for when, level in self.levels
+                  if when > self.clock - 0.15]
+        recent = [level for _, level in self.levels]
+        if recent:
+            usual = float(self.numpy.percentile(recent, CRASH_USUAL))
+            self.needed = max(usual + CRASH_DB, min(before or [db])
+                              + CRASH_JUMP_DB)
+        if heard < beamshow.HEARD:
+            known = False
+        else:
+            known = (len(self.levels) > 1
+                     and self.clock - self.levels[0][0] >= CRASH_LEARN_SECONDS)
+        # A small flash doesn't hold up a real crash for as long as another crash.
+        gap = (CRASH_GAP_SECONDS if self.ringing
+               else analyze.FLASH_GAP_SECONDS)
+        if known and db >= self.needed and self.since >= gap:
+            self.flash = max(self.flash, CRASH_START)
+            self.since, self.peak = 0.0, db
+            self.fade, self.checked, self.ringing = CRASH_FADES[0], False, False
+        elif not self.checked:
+            self.peak = max(self.peak, db)
+            wait, most_fall = CRASH_RING
+            if self.since >= wait:
+                self.checked = True
+                if db >= self.peak - most_fall:
+                    self.flash, self.fade = 1.0, CRASH_FADES[1]
+                    self.ringing = True
+        self.levels.append((self.clock, db))
+        while self.levels[0][0] < self.clock - CRASH_SECONDS:
+            self.levels.popleft()
+        return self.flash
+
+    def text(self):
+        if self.ringing and self.flash > 0.3:
+            return "CRASH!"
+        return f"a crash needs {self.needed:.0f} dB in the highs"
+
+
+class Motor(beamshow.Motor):
+    """The motor of beamshow.py, but it only runs while there is a beat."""
+
+    def __init__(self, speeds, fixed=None):
+        super().__init__(speeds, fixed)
+        self.running = False
+        self.lost = 0.0            # how long the beat has been unclear
+        self.trust = 0.0           # seconds left in which it is taken for granted
+        self.audible = True        # the script might hear the motor
+
+    def check(self, elapsed):
+        if self.audible:
+            super().check(elapsed)
+
+    def follow(self, sure, elapsed):
+        """Start or stop the automatic motor, after update()."""
+        self.trust = max(0.0, self.trust - elapsed)
+        self.lost = 0.0 if sure >= BEAT_LOST or self.trust else (
+            self.lost + elapsed)
+        if not self.speed or self.lost >= BEAT_LOST_SECONDS:
+            self.running = False
+        elif not self.running and sure >= BEAT_SURE:
+            self.start(self.low)
+
+    def start(self, speed):
+        self.running = True
+        self.speed = float(speed)
+        self.pause = self.since_check = self.doubtful = self.lost = 0.0
+
+    def current(self):
+        if self.fixed is None and not self.running:
+            return 0
+        return super().current()
+
+    def press(self, action):
+        if action in ("faster", "slower") and self.fixed is None \
+                and not self.running:
+            self.fixed = self.last_speed  # not the speed it would have had
+        super().press(action)
+
+    def text(self):
+        if self.fixed is None and not self.stopped and not self.running:
+            return ("motor waiting for a beat" if self.speed
+                    else "motor waiting for sound")
+        return super().text()
+
+
+class Player:
+    """Plays files, and hands over their sound at the moment it is heard.
+
+    ffmpeg reads the files, a thread keeps some sound ready, and the callback
+    sends it to the speakers.
+    """
+
+    def __init__(self, files, delay):
+        import numpy
+        self.numpy = numpy
+        self.files = files
+        self.delay = delay - LIGHT_SECONDS
+        self.ready = queue.Queue(
+            int(PLAY_AHEAD_SECONDS * PLAY_RATE / music.BLOCK_SIZE))
+        self.heard = collections.deque()  # (time, file number, sound)
+        self.messages = collections.deque()
+        self.paused = False
+        self.waiting = False       # during the address check
+        self.skip = -1             # files up to this number aren't played
+        self.current = None        # file number being heard
+        self.position = 0.0        # seconds into that file
+        self.ended = None          # when the last sound is heard
+        self.failed = 0
+        self.closing = False
+        self.latency = 0.0
+        self.process = None        # the running ffmpeg
+        self.reader = threading.Thread(target=self.read_all, daemon=True)
+
+    def start(self):
+        self.reader.start()
+
+    def close(self):
+        """Stop reading, without leaving an ffmpeg behind."""
+        self.closing = True
+        if self.process:
+            self.process.kill()
+        if self.reader.is_alive():
+            self.reader.join(1)
+
+    def read_all(self):
+        for number, file in enumerate(self.files):
+            if not self.closing:
+                try:
+                    self.read(number, file)
+                except OSError as error:
+                    self.fail(file, error)
+        self.put(None)
+
+    def fail(self, file, reason):
+        self.failed += 1
+        self.messages.append(f"Can't play {file}: {reason}")
+
+    def read(self, number, file):
+        # "file:" keeps names with a colon or a leading dash from being misread.
+        source = file if "://" in file else "file:" + os.path.abspath(file)
+        size = 2 * 4 * music.BLOCK_SIZE  # two channels of 4-byte samples
+        sent = 0
+        with tempfile.TemporaryFile() as errors:
+            # Its own session keeps Ctrl-C from reaching ffmpeg.
+            self.process = process = subprocess.Popen(
+                ["ffmpeg", "-nostdin", "-v", "error", "-i", source,
+                 "-map", "0:a:0", "-f", "f32le", "-ac", "2",
+                 "-ar", str(PLAY_RATE), "-"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+                start_new_session=True)
+            try:
+                while number > self.skip:
+                    data = process.stdout.read(size)
+                    if not data:
+                        break
+                    sound = self.numpy.frombuffer(data.ljust(size, b"\0"),
+                                                  dtype="<f4").reshape(-1, 2)
+                    if not self.put((number, sound)):
+                        break
+                    sent += 1
+            finally:
+                process.kill()
+                process.stdout.close()
+                process.wait()
+            if not sent and number > self.skip and not self.closing:
+                errors.seek(0)
+                lines = errors.read().decode(errors="replace").split("\n")
+                lines = [line.strip() for line in lines if line.strip()]
+                self.fail(file, lines[-1] if lines else "it contains no sound")
+
+    def put(self, item):
+        """Wait for room and add the item; return whether that worked."""
+        while not self.closing:
+            try:
+                self.ready.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def callback(self, output, frames, time_info, status):
+        output.fill(0)
+        now = time.monotonic()
+        latency = time_info.outputBufferDacTime - time_info.currentTime
+        if not 0 < latency < 2:    # some systems don't say
+            latency = self.latency
+        due = now + latency + self.delay
+        number = None
+        if not (self.paused or self.waiting or self.ended):
+            try:
+                item = self.ready.get_nowait()
+                while item and item[0] <= self.skip:
+                    item = self.ready.get_nowait()
+                if item:
+                    number, sound = item
+                    output[:] = sound
+                else:
+                    self.ended = due
+            except queue.Empty:    # the file is read too slowly
+                pass
+        # Copied, because the system uses the output again.
+        self.heard.append((due, number, output.mean(axis=1, keepdims=True)))
+
+    def deliver(self, listener):
+        """Give the listener the sound that is being heard now."""
+        now = time.monotonic()
+        while self.heard and self.heard[0][0] <= now:
+            _, number, sound = self.heard.popleft()
+            listener.callback(sound, len(sound), None, None)
+            if number is not None:
+                if number != self.current:
+                    self.current, self.position = number, 0.0
+                self.position += len(sound) / PLAY_RATE
+        if self.ended and now > self.ended + 1:
+            if self.failed == len(self.files):
+                raise ValueError("None of the files could be played.")
+            raise MusicEnded
+
+    def press(self, action):
+        if action == "pause":
+            self.paused = not self.paused
+        elif self.current is not None:
+            self.skip = max(self.skip, self.current)
+            self.paused = False
+
+    def text(self):
+        if self.current is None:
+            return "starting the music"
+        minutes, seconds = divmod(int(self.position), 60)
+        name = os.path.basename(self.files[self.current].rstrip("/"))
+        count = (f" ({self.current + 1} of {len(self.files)})"
+                 if len(self.files) > 1 else "")
+        return (f"{'paused' if self.paused else 'playing'} "
+                f"{minutes}:{seconds:02} {name}{count}")
+
+
+class Meter(analyze.Meter):
+    """The bars of analyze.py, with lines of text below them."""
+
+    def show(self, analyzer, shown, elapsed, texts):
+        due = self.wait <= elapsed
+        if due and self.drawn:
+            print(f"\033[{len(texts)}A", end="")
+        super().show(analyzer, shown, elapsed)
+        if due:
+            width = shutil.get_terminal_size().columns - 1
+            print("".join(f"\n\r{text[:width]}\033[K" for text in texts),
+                  end="", flush=True)
 
 
 class Drop:
@@ -179,7 +551,7 @@ class Director:
     """Turns the strengths of the three ranges into colors for both lights."""
 
     def __init__(self, args):
-        self.motor = beamshow.Motor(args.motor, args.rotate)
+        self.motor = Motor(args.motor, args.rotate)
         self.beat = Beat()
         self.drop = Drop()
         self.automatic = args.scene is None
@@ -197,14 +569,15 @@ class Director:
         # Scenes and breaks change the colors too, so limit the flashes again.
         self.limits = [analyze.FlashLimit(0.01, 0.05, 1) for _ in range(6)]
 
-    def update(self, now, slow, heard, hits, db, elapsed):
+    def update(self, now, slow, heard, hits, db, sure, flash, elapsed):
         """Return (spot, beams): red, green and blue from 0 to 1 for each."""
         self.motor.update(heard, hits, db, elapsed)
+        self.motor.follow(sure, elapsed)
         silent = self.motor.silent > beamshow.STOP_SECONDS
         beat = self.beat.update(heard[0], hits[0])
         if self.drop.update(beat, silent, elapsed):
-            self.motor.speed = float(self.motor.high)
-            self.motor.pause = 0.0
+            self.motor.start(self.motor.high)
+            self.motor.trust = DROP_TRUST_SECONDS
         self.change_scene(beat, silent, elapsed)
         self.change_lead(beat, elapsed)
 
@@ -218,13 +591,14 @@ class Director:
         self.calm += (goal - self.calm) * react.share(elapsed, 0.3)
         spot = [a + (b - a) * self.calm for a, b in zip(spot, slow)]
         beams = [a * (1 - (1 - BREAK_BEAMS) * self.calm) for a in beams]
+        beams[2] = max(beams[2] * OTHER_HIGHS, flash)
 
         most = elapsed / DARK_SECONDS
         self.lit += min(most, max(-most, (not self.dark) - self.lit))
-        shown = []
-        for values in (spot, beams):
-            values = [max(value, self.drop.burst) for value in values]
-            shown += [values[(part - self.turn) % 3] for part in range(3)]
+        spot = [spot[(part - self.turn) % 3] for part in range(3)]
+        if self.turn % 2:          # blue and white stay with the crashes
+            beams = [beams[1], beams[0], beams[2]]
+        shown = [max(value, self.drop.burst) for value in spot + beams]
         shown = [limit.update(value * self.lit * self.brightness / 100, elapsed)
                  for limit, value in zip(self.limits, shown)]
         return shown[:3], shown[3:]
@@ -238,7 +612,15 @@ class Director:
         if (self.automatic and not self.drop.breaking
                 and self.scene_time >= SCENE_SECONDS
                 and (beat or self.scene_time >= SCENE_SECONDS + 5)):
-            self.show_scene(self.scene + 1)
+            self.show_next()
+        elif self.automatic and self.scene == DUEL and not self.motor.running:
+            self.show_next()       # it has lost its beat
+
+    def show_next(self):
+        following = (self.scene + 1) % len(SCENES)
+        if following == DUEL and not self.motor.running:
+            following = (following + 1) % len(SCENES)
+        self.show_scene(following)
 
     def show_scene(self, number):
         self.old_scene, self.scene = self.scene, number % len(SCENES)
@@ -465,6 +847,30 @@ def parse_scene(text):
         f"{', '.join(names)}")
 
 
+def parse_delay(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.inf
+    if not -1000 <= value <= 3000:
+        raise argparse.ArgumentTypeError(
+            "must be a number of milliseconds from -1000 to 3000")
+    return value
+
+
+def check_files(parser, args):
+    if args.play is None:
+        if args.delay is not None:
+            parser.error("--delay only works with --play")
+        return
+    if args.device is not None:
+        parser.error("--device chooses a microphone, so it can't be combined "
+                     "with --play")
+    for file in args.play:
+        if "://" not in file and not os.path.isfile(file):
+            parser.error(f"there is no file '{file}'")
+
+
 def check_addresses(parser, args):
     spot, beams = args.spot_address, args.beam_address
     for name, first, count in (("TCL Spot", spot, SPOT_CHANNELS),
@@ -487,10 +893,17 @@ def parse_args(argv=None):
         epilog="Scenes\n" + "\n".join(
             f"  {number} {name:10} {text}"
             for number, (name, _, text) in enumerate(SCENES, 1))
-        + "\n\n" + COMMANDS)
+        + "\n\n" + COMMANDS + "With --play\n" + PLAY_COMMANDS)
     parser.add_argument("--scene", type=parse_scene, metavar="NAME",
                         help="stay in this scene, by name or number (default: "
                              "change automatically)")
+    parser.add_argument("--play", nargs="+", metavar="FILE",
+                        help="play these music files and follow them, instead "
+                             "of the microphone; needs ffmpeg")
+    parser.add_argument("--delay", type=parse_delay, metavar="MS",
+                        help="with --play, make the lights this many "
+                             "milliseconds later, such as 200 for Bluetooth "
+                             "speakers (default: 0)")
     parser.add_argument("--no-test", action="store_true",
                         help="start without testing the addresses")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
@@ -543,21 +956,52 @@ def parse_args(argv=None):
     if not any(args.channels):
         parser.error("at least one of --bass, --mid and --high must be above 0")
     check_addresses(parser, args)
+    check_files(parser, args)
     return args
 
 
+def open_sound(args, sounddevice, listener, player):
+    """Return a stream from the microphone, or to the speakers with a player."""
+    try:
+        if player:
+            stream = sounddevice.OutputStream(
+                samplerate=PLAY_RATE, channels=2, blocksize=music.BLOCK_SIZE,
+                dtype="float32", callback=player.callback)
+            player.latency = stream.latency
+            return stream
+        return sounddevice.InputStream(
+            device=args.device, channels=1, blocksize=music.BLOCK_SIZE,
+            dtype="float32", callback=listener.callback)
+    except (ValueError, sounddevice.PortAudioError) as error:
+        if player:
+            raise ValueError(f"Can't use the speakers: {error}") from error
+        raise ValueError(f"Can't use the microphone: {error}\n"
+                         "To see the choices for --device, run: "
+                         "music.py --list-devices") from error
+
+
 def run(args, sounddevice):
+    import numpy
+    if args.play and not shutil.which("ffmpeg"):
+        raise ValueError("--play needs ffmpeg, which isn't installed or can't "
+                         "be found. To install it:\n  "
+                         + ("brew install ffmpeg" if sys.platform == "darwin"
+                            else "sudo apt install ffmpeg"))
     print(setup_text(args))
     port = find_adapter(args.port)
     ranges = [analyze.RANGES_HZ[name] for name in analyze.NAMES]
     used = [channel > 0 for channel in args.channels]
-    listener = analyze.Listener(ranges)
+    listener = Listener(ranges)
+    tempo = Tempo(numpy)
+    crash = Crash(numpy)
     pure = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]  # keeps the ranges apart
     mixers = [analyze.Mixer(pure, used, args.min, 100) for _ in range(2)]
     director = Director(args)
     check = AddressCheck(args)
-    meter = (beamshow.Meter(ranges, pure, used) if beamshow.Meter.usable()
-             else None)
+    player = Player(args.play, (args.delay or 0) / 1000) if args.play else None
+    director.motor.audible = not player
+    commands = COMMANDS + (PLAY_COMMANDS if player else "")
+    meter = Meter(ranges, pure, used) if Meter.usable() else None
     warned = False
 
     def tell(text):
@@ -573,10 +1017,13 @@ def run(args, sounddevice):
         if check.step is not None:
             check.stop()           # any key skips the rest of the check
         elif action == "help":
-            tell("\n" + COMMANDS)
+            tell("\n" + commands)
         elif action == "test":
             tell("\n" + setup_text(args))
             check.start()
+        elif action in ("pause", "skip"):
+            if player:
+                player.press(action)
         elif action is not None:
             director.press(action)
             if meter:  # show each range in the color it has now
@@ -588,12 +1035,19 @@ def run(args, sounddevice):
         nonlocal previous, warned
         now = time.monotonic()
         elapsed, previous = now - previous, now
+        if player:
+            player.waiting = check.step is not None
+            player.deliver(listener)
+            while player.messages:
+                tell(player.messages.popleft())
         powers, total, tones = listener.take()
         shown, slow = (analyzer.update(powers, total, tones, elapsed)
                        for analyzer in analyzers)
+        tempo.update(listener.take_blocks(), elapsed)
+        flash = crash.update(analyzers[0].dbs[2], analyzers[0].heard[2], elapsed)
         for key in pressed():
             press(key)
-        if (not warned and not listener.heard_anything
+        if (not player and not warned and not listener.heard_anything
                 and now - started > music.SILENCE_WARNING_SECONDS):
             warned = True
             tell(f"No sound at all from the microphone. {music.SILENCE_ADVICE}, "
@@ -606,20 +1060,17 @@ def run(args, sounddevice):
         lights = director.update(
             *([value / 255 for value in mixer.mix(amounts)]
               for mixer, amounts in zip(mixers, (shown, slow))),
-            analyzers[0].heard, analyzers[0].hits, react.to_db(total), elapsed)
+            analyzers[0].heard, analyzers[0].hits, react.to_db(total),
+            tempo.sure, flash, elapsed)
         if meter:
-            meter.show(analyzers[0], shown, elapsed, director.text())
+            texts = [f"{tempo.text()} | {crash.text()}", director.text()]
+            if player:
+                texts.append(player.text())
+            meter.show(analyzers[0], shown, elapsed, texts)
         return light.build_frame(
             build_levels(args, *lights, director.motor_speed()), 1)
 
-    try:
-        stream = sounddevice.InputStream(
-            device=args.device, channels=1, blocksize=music.BLOCK_SIZE,
-            dtype="float32", callback=listener.callback)
-    except (ValueError, sounddevice.PortAudioError) as error:
-        raise ValueError(f"Can't use the microphone: {error}\n"
-                         "To see the choices for --device, run: "
-                         "music.py --list-devices") from error
+    stream = open_sound(args, sounddevice, listener, player)
     listener.set_rate(stream.samplerate)
     analyzers = [analyze.Analyzer(args.sensitivity, args.channels,
                                   args.separation, smooth,
@@ -627,13 +1078,18 @@ def run(args, sounddevice):
                  for smooth in (args.smooth, max(args.smooth, WASH_SMOOTH))]
     try:
         with stream, keyboard() as pressed:
-            print(COMMANDS)
+            print(commands)
             print(f"DMX adapter found at {port}\n", flush=True)
             if sys.stdin.isatty() and not args.no_test:
                 check.start()
+            if player:
+                player.waiting = check.step is not None
+                player.start()
             started = previous = time.monotonic()
             send(port, next_frame, args.time)
     finally:
+        if player:
+            player.close()
         if meter:
             meter.close()
 
@@ -651,6 +1107,8 @@ def main():
         run(args, sounddevice)
     except KeyboardInterrupt:
         pass
+    except MusicEnded:
+        print("The music has ended.")
     except (AdapterError, OSError, ValueError,
             sounddevice.PortAudioError) as error:
         sys.exit(str(error))
