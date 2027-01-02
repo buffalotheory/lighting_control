@@ -19,7 +19,8 @@ both together. All other scripts are for the TCL Spot.
   effects.
 - `beamshow.py` makes the BC-6 follow music: bass, midrange and highs light separate
   beams, and the motor turns faster in busier music.
-- `lightshow.py` makes both lights follow music together, in five scenes.
+- `lightshow.py` makes both lights follow music together, in six scenes, from the
+  microphone or from music files.
 
 Keep the scripts and the palette files (`aurora.txt`, `cold.txt`, `forest.txt`,
 `warm.txt`) in the same folder, since they depend on each other. The same files
@@ -367,10 +368,13 @@ options that change the frequency ranges.
 ```
 python lightshow.py
 python lightshow.py --scene layers
+python lightshow.py --scene pulse --play song.mp3
 python lightshow.py --no-test --motor 30-70
+python lightshow.py --play song.mp3
 ```
 
-Both lights follow music at the computer's microphone: the TCL Spot fills the room
+Both lights follow music at the computer's microphone, or music files that the script
+plays itself: the TCL Spot fills the room
 with color, and the BC-6 adds moving beams. The TCL Spot has to be at address 1 and
 the BC-6 at address 6, unless you use the address options.
 
@@ -389,9 +393,15 @@ large flashes a second, but together they can change more often.
 | 3 | `layers` | Slow color from the spot, lively beams on top |
 | 4 | `split` | The spot has the bass, the beams midrange and crashes |
 | 5 | `duel` | The lights take turns leading |
+| 6 | `pulse` | The spot jumps to a new strong color on every beat; the beams are dimmer |
 
-Scenes change by themselves after about 40 seconds of music. Duel is only used while
-there is a regular beat, unless you choose it yourself.
+Scenes change by themselves after about 40 seconds of music. `duel` and
+`pulse` are only used while there is a regular beat, unless you choose them yourself.
+
+`pulse` has the strongest changes of all scenes, so take the warning above especially
+seriously there. To adjust it, change the `PULSE_...` settings at the top of
+`lightshow.py`: for example, `PULSE_LOW` is the brightness between beats, and
+`PULSE_BEAMS` the brightness of the beams.
 
 In every scene:
 
@@ -403,7 +413,7 @@ In every scene:
 
 | Key | Action |
 |---|---|
-| `1`-`5` | Choose a scene, and stay in it |
+| `1`-`6` | Choose a scene, and stay in it |
 | Right arrow or space, left arrow or backspace | Next or previous scene, and stay in it |
 | `0` | Change scenes automatically again |
 | `+`, `-` | Brightness, in steps of 10% |
@@ -413,6 +423,8 @@ In every scene:
 | `a` | Make the motor automatic again |
 | `m` | Stop or start the motor |
 | `d` | Break and drop on or off |
+| `p` | With `--play`: pause or resume |
+| `n` | With `--play`: next song |
 | `t` | Test the addresses again |
 | `h` | Show the list of commands |
 | `q` or Ctrl-C | Quit |
@@ -420,6 +432,8 @@ In every scene:
 | Option | Meaning | Default |
 |---|---|---|
 | `--scene` | Stay in this scene, by name or number | automatic |
+| `--play` | Play these files and follow them, instead of the microphone; see below | |
+| `--delay` | With `--play`: make the lights this many milliseconds later, -1000 to 3000 | 0 |
 | `--no-test` | Start without testing the addresses | |
 | `--spot-address`, `--beam-address` | DMX start address of the TCL Spot and the BC-6 | 1 and 6 |
 | `--min` | Brightness during silence, as a share of `-b` | 10 |
@@ -438,6 +452,38 @@ beat 120 BPM, 98% sure | a crash needs -38 dB in the highs
 If there are too few flashes on crashes, lower `CRASH_DB` at the top of `lightshow.py`;
 if there are too many, raise it. `algorithms.md` explains all the rules and their
 settings, and which have been tested on the real lights.
+
+### Playing music files
+
+```
+python lightshow.py --play song.mp3
+python lightshow.py --play album/*.mp3
+python lightshow.py --play song.mp3 --delay 200
+```
+
+With `--play`, the script plays the files through the computer's speakers and follows
+exactly that sound. It doesn't use the microphone, so talking, room noise and the motor
+have no effect, and the volume of the speakers doesn't matter either. It needs no
+driver or special permission.
+
+It reads the files with `ffmpeg`, which handles most audio files. Internet addresses of
+audio streams are passed on to `ffmpeg` too, but this hasn't been tested. To install it:
+
+```
+brew install ffmpeg         # macOS, with Homebrew
+sudo apt install ffmpeg     # Ubuntu
+```
+
+- The files play in the order given, after the address test, and the script stops after
+  the last one. A file that can't be played is skipped with a message.
+- The sound goes to the output chosen in the system's sound settings.
+- The lights are timed to the sound. Bluetooth speakers often play later than the
+  computer knows: if the lights are early, raise `--delay`, for example to 200. If they
+  are late, use a negative value.
+- `--play` can't be combined with `-d`, which chooses a microphone.
+
+To follow another app instead, such as a browser, on Linux: start the script without
+`--play`, and choose "Monitor of ..." for it on the Recording tab of `pavucontrol`.
 
 ## music.py
 

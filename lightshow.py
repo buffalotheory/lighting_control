@@ -46,6 +46,17 @@ DUEL_REST = 0.4            # brightness of the light that isn't leading
 SPOT_GLOW = 0.08           # least brightness of the spot in "split"
 # ----------------------------------------------------------------------------
 
+# --- The "pulse" scene ------------------------------------------------------
+# On every beat, the spot jumps to the next color at full power, then falls back.
+# Neighbors in this list are as different as possible. Red, green, blue, 0-1:
+PULSE_COLORS = [(1, 0, 0), (0, 0.8, 1), (1, 0, 0.6), (0, 1, 0), (1, 0.45, 0),
+                (0, 0, 1)]
+PULSE_LOW = 0.1            # brightness between beats
+PULSE_FALL = 0.35          # how long the fall takes, as a share of a beat
+PULSE_BEAMS = 0.5          # brightness of the beams, which only support it
+PULSE_GAP_SECONDS = 0.34   # shortest time between beats; don't go below this
+# ----------------------------------------------------------------------------
+
 # --- Regular beat -----------------------------------------------------------
 # The beat is found with the method of interpret.py, which says how sure it is.
 BEAT_SURE = 0.5            # the motor starts when it is at least this sure,
@@ -89,12 +100,14 @@ PLAY_AHEAD_SECONDS = 2     # how much sound is kept ready
 LIGHT_SECONDS = 0.03       # head start that the lights need to be on time
 # ----------------------------------------------------------------------------
 
+# How far the spot's red, green and blue are dimmed to look equally bright.
+SPOT_SHARES = [share / max(flow.BALANCE) for share in flow.BALANCE]
 CHECK_SECONDS = 4          # length of each step of the address check
 DARK_SECONDS = 0.5         # length of the fade to and from a blackout
 
 COMMANDS = """\
 Commands
-  1-5            choose a scene        0         change scenes automatically
+  1-6            choose a scene        0         change scenes automatically
   right/left     next/previous scene   c         swap the colors around
   + / -          brightness            b         blackout on/off
   up/down        set the motor speed   a         automatic motor speed
@@ -128,30 +141,35 @@ class AdapterError(Exception):
 
 # --- Scenes ------------------------------------------------------------------
 # Each takes the strength, 0-1, of bass, midrange and highs: as they are, and
-# changing slowly. It returns the strengths to show on the spot and the beams.
+# changing slowly. "lead" is who leads in a duel, and "pulse" the color of Pulse.
+# It returns the strengths to show on the spot and the beams.
 
-def unison(now, slow, lead):
+def unison(now, slow, lead, pulse):
     return now, now
 
 
-def opposites(now, slow, lead):
+def opposites(now, slow, lead, pulse):
     # Each color is bright on one light while it is dark on the other, so the two
     # lights never add up to faster flashes.
     return [max(0.0, max(slow) - value) for value in now], now
 
 
-def layers(now, slow, lead):
+def layers(now, slow, lead, pulse):
     return slow, now
 
 
-def split(now, slow, lead):
+def split(now, slow, lead, pulse):
     return [max(now[0], SPOT_GLOW), 0.0, 0.0], [0.0, *now[1:]]
 
 
-def duel(now, slow, lead):
+def duel(now, slow, lead, pulse):
     spot = DUEL_REST + (1 - DUEL_REST) * lead
     beams = DUEL_REST + (1 - DUEL_REST) * (1 - lead)
     return [value * spot for value in now], [value * beams for value in now]
+
+
+def pulsing(now, slow, lead, pulse):
+    return pulse, [value * PULSE_BEAMS for value in now]
 
 
 SCENES = [
@@ -160,8 +178,12 @@ SCENES = [
     ("layers", layers, "slow color from the spot, lively beams on top"),
     ("split", split, "the spot has the bass, the beams midrange and crashes"),
     ("duel", duel, "the lights take turns leading"),
+    ("pulse", pulsing, "the spot jumps to a new color on every beat"),
 ]
-DUEL = [scene[0] for scene in SCENES].index("duel")  # needs a beat
+# Only chosen automatically while there is a regular beat.
+NEED_BEAT = [number for number, scene in enumerate(SCENES)
+             if scene[0] in ("duel", "pulse")]
+PULSE = [scene[0] for scene in SCENES].index("pulse")
 KEYS.update({str(number): number - 1 for number in range(1, len(SCENES) + 1)})
 # ----------------------------------------------------------------------------
 
@@ -217,6 +239,8 @@ class Tempo:
         self.pulse = interpret.Pulse(numpy)
         self.floor = None          # quietest recent level of each band
         self.sure = 0.0            # 0-1
+        self.place = 0.0           # 0-1, from one beat to the next
+        self.number = 0            # of the latest beat
 
     def update(self, blocks, elapsed):
         for bands, seconds in blocks:
@@ -226,7 +250,8 @@ class Tempo:
             self.floor = self.numpy.minimum(
                 bands + 1e-12, self.floor * 10 ** (FLOOR_RISE_DB * seconds / 10))
             self.pulse.hear(bands, 4 * self.floor, seconds)
-        self.sure = self.pulse.update(0, elapsed)[0]
+        self.sure, self.place, self.number = self.pulse.update(
+            LIGHT_SECONDS, elapsed)
 
     def text(self):
         if self.sure < BEAT_LOST:
@@ -504,6 +529,36 @@ class Meter(analyze.Meter):
                   end="", flush=True)
 
 
+class Pulse:
+    """Gives the spot a new color on each beat, which then fades."""
+
+    def __init__(self):
+        self.index = 0
+        self.since = PULSE_GAP_SECONDS
+        self.number = 0
+        self.level = PULSE_LOW
+
+    def update(self, tempo, hit, sounding, elapsed):
+        """Return (red, green, blue), given whether the bass hit just now."""
+        self.since += elapsed
+        sure = tempo.sure >= BEAT_SURE
+        period = tempo.pulse.period if sure else 0.5
+        gap = max(PULSE_GAP_SECONDS, 0.6 * period if sure else 0)
+        if sure:  # go by the predicted beat, or a hit that is close to it
+            expected = tempo.number != self.number and tempo.place < 0.5
+            close = not 0.2 < tempo.place < 0.8
+            beat = expected or (hit and close)
+        else:
+            beat = hit
+        self.number = tempo.number
+        self.level = PULSE_LOW + (self.level - PULSE_LOW) * math.exp(
+            -elapsed / (PULSE_FALL * period))
+        if beat and sounding and self.since >= gap:
+            self.index = (self.index + 1) % len(PULSE_COLORS)
+            self.level, self.since = 1.0, 0.0
+        return [part * self.level for part in PULSE_COLORS[self.index]]
+
+
 class Drop:
     """Notices when a steady beat loses its bass, and when the bass returns."""
 
@@ -554,6 +609,7 @@ class Director:
         self.motor = Motor(args.motor, args.rotate)
         self.beat = Beat()
         self.drop = Drop()
+        self.pulse = Pulse()
         self.automatic = args.scene is None
         self.scene = self.old_scene = args.scene or 0
         self.scene_time = 0.0      # seconds in this scene, while there is sound
@@ -569,10 +625,10 @@ class Director:
         # Scenes and breaks change the colors too, so limit the flashes again.
         self.limits = [analyze.FlashLimit(0.01, 0.05, 1) for _ in range(6)]
 
-    def update(self, now, slow, heard, hits, db, sure, flash, elapsed):
+    def update(self, now, slow, heard, hits, db, tempo, flash, elapsed):
         """Return (spot, beams): red, green and blue from 0 to 1 for each."""
         self.motor.update(heard, hits, db, elapsed)
-        self.motor.follow(sure, elapsed)
+        self.motor.follow(tempo.sure, elapsed)
         silent = self.motor.silent > beamshow.STOP_SECONDS
         beat = self.beat.update(heard[0], hits[0])
         if self.drop.update(beat, silent, elapsed):
@@ -581,8 +637,11 @@ class Director:
         self.change_scene(beat, silent, elapsed)
         self.change_lead(beat, elapsed)
 
-        old = SCENES[self.old_scene][1](now, slow, self.lead)
-        new = SCENES[self.scene][1](now, slow, self.lead)
+        pulse = self.pulse.update(tempo, beat, self.motor.silent < 0.5, elapsed)
+        white = analyze.clip((flash - CRASH_START) / (1 - CRASH_START))
+        pulse = [max(value, white) for value in pulse]
+        old = SCENES[self.old_scene][1](now, slow, self.lead, pulse)
+        new = SCENES[self.scene][1](now, slow, self.lead, pulse)
         spot, beams = ([a + (b - a) * self.blend for a, b in zip(*pair)]
                        for pair in zip(old, new))
 
@@ -596,6 +655,11 @@ class Director:
         most = elapsed / DARK_SECONDS
         self.lit += min(most, max(-most, (not self.dark) - self.lit))
         spot = [spot[(part - self.turn) % 3] for part in range(3)]
+        # Other scenes dim red and green to match blue; "pulse" uses full power.
+        power = ((self.scene == PULSE) * self.blend
+                 + (self.old_scene == PULSE) * (1 - self.blend)) * (1 - self.calm)
+        spot = [value * (1 + (1 / share - 1) * power)
+                for value, share in zip(spot, SPOT_SHARES)]
         if self.turn % 2:          # blue and white stay with the crashes
             beams = [beams[1], beams[0], beams[2]]
         shown = [max(value, self.drop.burst) for value in spot + beams]
@@ -613,12 +677,13 @@ class Director:
                 and self.scene_time >= SCENE_SECONDS
                 and (beat or self.scene_time >= SCENE_SECONDS + 5)):
             self.show_next()
-        elif self.automatic and self.scene == DUEL and not self.motor.running:
+        elif (self.automatic and self.scene in NEED_BEAT
+                and not self.motor.running):
             self.show_next()       # it has lost its beat
 
     def show_next(self):
         following = (self.scene + 1) % len(SCENES)
-        if following == DUEL and not self.motor.running:
+        while following in NEED_BEAT and not self.motor.running:
             following = (following + 1) % len(SCENES)
         self.show_scene(following)
 
@@ -826,9 +891,9 @@ def send(port, next_frame, seconds):
 
 def build_levels(args, spot, beams, speed):
     """Return {DMX channel: level} for both lights."""
-    balance = [share / max(flow.BALANCE) for share in flow.BALANCE]
     spot_levels = light.color_levels(
-        [255 * value * share for value, share in zip(spot, balance)], 100)
+        [255 * min(1, value * share) for value, share in zip(spot, SPOT_SHARES)],
+        100)
     beam_levels = beamshow.light_levels([255 * value for value in beams], speed)
     return {**{args.spot_address - 1 + channel: level
                for channel, level in spot_levels.items()},
@@ -1061,7 +1126,7 @@ def run(args, sounddevice):
             *([value / 255 for value in mixer.mix(amounts)]
               for mixer, amounts in zip(mixers, (shown, slow))),
             analyzers[0].heard, analyzers[0].hits, react.to_db(total),
-            tempo.sure, flash, elapsed)
+            tempo, flash, elapsed)
         if meter:
             texts = [f"{tempo.text()} | {crash.text()}", director.text()]
             if player:
