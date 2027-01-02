@@ -461,36 +461,37 @@ def parse_args(argv=None):
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music, separately for each range)")
     for name in NAMES:
-        parser.add_argument(f"--{name}", type=parse_channel, default=50,
-                            metavar="0-100",
+        parser.add_argument(f"-{name[0].upper()}", f"--{name}",
+                            type=parse_channel, default=50, metavar="0-100",
                             help=f"sensitivity of the {name} range; 50 is "
                                  "normal, 0 is off (default: 50)")
-    parser.add_argument("--separation", type=light.parse_brightness,
+    parser.add_argument("-x", "--separation", type=light.parse_brightness,
                         metavar="0-100",
                         help="how much the strongest range holds back the "
                              "others; higher gives purer colors, 0 a plain mix "
                              f"(default: {DEFAULTS['separation']})")
-    parser.add_argument("--smooth", type=light.parse_brightness,
+    parser.add_argument("-S", "--smooth", type=light.parse_brightness,
                         metavar="0-100",
                         help="how gently the colors change: 0 is the most "
                              "responsive, 100 a slow ambient glow (default: "
                              f"{DEFAULTS['smooth']})")
-    parser.add_argument("--colors", type=parse_colors,
+    parser.add_argument("-c", "--colors", type=parse_colors,
                         default=",".join(COLORS), metavar="BASS,MID,HIGH",
                         help="color names or hex values (default: "
                              f"{','.join(COLORS)})")
-    for name in NAMES:
+    for letter, name in zip("ijk", NAMES):
         low, high = RANGES_HZ[name]
-        parser.add_argument(f"--{name}-range", type=parse_range,
+        parser.add_argument(f"-{letter}", f"--{name}-range", type=parse_range,
                             default=(low, high), metavar="LOW-HIGH",
                             help=f"{name} range in Hz (default: {low}-{high})")
-    parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
+    parser.add_argument("-m", "--min", type=light.parse_brightness,
+                        metavar="PERCENT",
                         help="brightness during silence (default: a tenth of "
                              "--brightness)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         default=100, metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
-    parser.add_argument("--balance", type=flow.parse_balance,
+    parser.add_argument("-e", "--balance", type=flow.parse_balance,
                         default=flow.BALANCE, metavar="R,G,B",
                         help="as for flow.py (default: "
                              f"{','.join(map(str, flow.BALANCE))})")

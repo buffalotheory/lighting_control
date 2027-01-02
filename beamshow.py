@@ -258,27 +258,29 @@ def parse_args(argv=None):
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music, separately for each range)")
     for name in analyze.NAMES:
-        parser.add_argument(f"--{name}", type=analyze.parse_channel, default=50,
+        parser.add_argument(f"-{name[0].upper()}", f"--{name}",
+                            type=analyze.parse_channel, default=50,
                             metavar="0-100",
                             help=f"sensitivity of the {name} range; 50 is "
                                  "normal, 0 is off (default: 50)")
-    parser.add_argument("--separation", type=light.parse_brightness,
+    parser.add_argument("-x", "--separation", type=light.parse_brightness,
                         default=analyze.DEFAULTS["separation"], metavar="0-100",
                         help="how much the strongest range dims the others "
                              "(default: %(default)s)")
-    parser.add_argument("--smooth", type=light.parse_brightness,
+    parser.add_argument("-S", "--smooth", type=light.parse_brightness,
                         default=analyze.DEFAULTS["smooth"], metavar="0-100",
                         help="how gently the colors change; 0 is the most "
                              "responsive (default: %(default)s)")
     motor = parser.add_mutually_exclusive_group()
-    motor.add_argument("--motor", type=parse_speeds, default=MOTOR_RANGE,
+    motor.add_argument("-R", "--motor", type=parse_speeds, default=MOTOR_RANGE,
                        metavar="SLOWEST-FASTEST",
                        help="range of the automatic motor speed (default: "
                             f"{MOTOR_RANGE[0]}-{MOTOR_RANGE[1]})")
     motor.add_argument("-r", "--rotate", type=beam.parse_rotation,
                        metavar="SPEED",
                        help="keep the motor at speed 1-100, or 0 for still")
-    parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
+    parser.add_argument("-m", "--min", type=light.parse_brightness,
+                        metavar="PERCENT",
                         help="brightness during silence (default: a tenth of "
                              "--brightness)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,

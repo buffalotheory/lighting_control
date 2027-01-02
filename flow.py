@@ -145,14 +145,14 @@ def parse_args(argv=None):
     parser.add_argument("mood", nargs="?", choices=MOODS, metavar="MOOD",
                         help="preset for the options below, which can still be "
                              f"changed: {', '.join(MOODS)}")
-    parser.add_argument("--palette", type=parse_palette, metavar="FILE",
+    parser.add_argument("-P", "--palette", type=parse_palette, metavar="FILE",
                         help="file of colors to flow through, one per line "
                              "(default: the full spectrum)")
     parser.add_argument("-c", "--cycle", type=light.parse_seconds,
                         metavar="SECONDS",
                         help="time for one trip through all the colors "
                              "(default: 120)")
-    parser.add_argument("--smooth", type=light.parse_seconds,
+    parser.add_argument("-S", "--smooth", type=light.parse_seconds,
                         metavar="SECONDS",
                         help="how gently brightness follows the sound; higher "
                              "is calmer, lower is livelier (default: 0.5)")
@@ -160,13 +160,13 @@ def parse_args(argv=None):
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music)")
-    parser.add_argument("--min", type=light.parse_brightness,
+    parser.add_argument("-m", "--min", type=light.parse_brightness,
                         metavar="PERCENT",
                         help="brightness during silence (default: 30)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
-    parser.add_argument("--balance", type=parse_balance, default=BALANCE,
+    parser.add_argument("-e", "--balance", type=parse_balance, default=BALANCE,
                         metavar="R,G,B",
                         help="percentages at which red, green and blue look "
                              "equally bright (default: "

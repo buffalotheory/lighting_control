@@ -176,9 +176,9 @@ def parse_args(argv=None):
                         help="color name or hex value such as '#FF8800'")
     parser.add_argument("-b", "--brightness", type=parse_brightness,
                         metavar="PERCENT", help="0-100 (default: 100)")
-    parser.add_argument("--strobe", type=parse_speed, metavar="SPEED",
+    parser.add_argument("-s", "--strobe", type=parse_speed, metavar="SPEED",
                         help="flash COLOR (default: white) at speed 1-100")
-    parser.add_argument("--sound", action="store_true",
+    parser.add_argument("-l", "--sound", action="store_true",
                         help="let the light change color to music, using its "
                              "built-in microphone")
     parser.add_argument("-a", "--address", type=parse_address, default=1,
@@ -188,7 +188,7 @@ def parse_args(argv=None):
                         .replace("%", "%%"))
     parser.add_argument("-t", "--time", type=parse_seconds, metavar="SECONDS",
                         help="stop after this long (default: run until Ctrl-C)")
-    parser.add_argument("--raw", type=parse_raw, metavar="CH=LEVEL,...",
+    parser.add_argument("-r", "--raw", type=parse_raw, metavar="CH=LEVEL,...",
                         help="set channels directly, for example 1=255,4=255")
     args = parser.parse_args(argv)
 

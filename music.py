@@ -85,7 +85,7 @@ def parse_args(argv=None):
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
                         default=50, metavar="1-100",
                         help="higher reacts to quieter sound (default: 50)")
-    parser.add_argument("--min", type=light.parse_brightness, default=0,
+    parser.add_argument("-m", "--min", type=light.parse_brightness, default=0,
                         metavar="PERCENT",
                         help="brightness during silence (default: 0)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
@@ -93,7 +93,7 @@ def parse_args(argv=None):
                         help="brightness at full volume (default: 100)")
     parser.add_argument("-d", "--device", type=parse_device,
                         help="microphone number or name (default: system input)")
-    parser.add_argument("--list-devices", action="store_true",
+    parser.add_argument("-l", "--list-devices", action="store_true",
                         help="list audio devices and exit")
     parser.add_argument("-a", "--address", type=light.parse_address, default=1,
                         help="light's DMX start address (default: 1)")

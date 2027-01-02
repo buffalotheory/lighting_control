@@ -932,26 +932,27 @@ def parse_args(argv=None):
                                            else name),
                         help="preset for the options below, which can still be "
                              f"changed: {', '.join(PRESETS)}")
-    parser.add_argument("--vivid", type=light.parse_seconds, metavar="FACTOR",
+    parser.add_argument("-v", "--vivid", type=light.parse_seconds,
+                        metavar="FACTOR",
                         help="how readily the light takes on color; 3 is much "
                              "more than 1 (default: 1)")
-    parser.add_argument("--intensity", type=parse_intensity, default=1,
+    parser.add_argument("-i", "--intensity", type=parse_intensity, default=1,
                         metavar="FACTOR",
                         help="how strongly the light follows changes and beats, "
                              f"up to {MOST_INTENSITY}; 2 suits intense music, 0.5 "
                              "is calmer (default: 1)")
-    parser.add_argument("--beat", type=parse_share, metavar="0-1",
+    parser.add_argument("-B", "--beat", type=parse_share, metavar="0-1",
                         help="how strongly brightness pulses to a steady beat "
                              "(default: 0, or 0.4 with psychedelic)")
-    parser.add_argument("--scene", choices=("auto", *SCENES),
+    parser.add_argument("-c", "--scene", choices=("auto", *SCENES),
                         help="stay in one scene (default: auto, which chooses)")
     for name in SCENES:
-        parser.add_argument(f"--{name}", type=react.parse_colors,
-                            metavar="PALETTE",
+        parser.add_argument(f"-{name[0].upper()}", f"--{name}",
+                            type=react.parse_colors, metavar="PALETTE",
                             help=f"palette for {name}, from low to high tones: a "
                                  "name such as aurora, a file, or spectrum "
                                  "(default: built in)")
-    parser.add_argument("--white", type=light.parse_color,
+    parser.add_argument("-w", "--white", type=light.parse_color,
                         metavar="COLOR",
                         help=f"color during silence (default: {WHITE})")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
@@ -959,13 +960,14 @@ def parse_args(argv=None):
                         help="higher reacts to quieter sound (default: measures "
                              f"the first {MEASURE_SECONDS} seconds of speaking "
                              "or of each song; large-room keeps adjusting)")
-    parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
+    parser.add_argument("-m", "--min", type=light.parse_brightness,
+                        metavar="PERCENT",
                         help="lowest brightness (default: 35%% of --brightness "
                              "in silence, and darker between beats in music)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         default=100, metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
-    parser.add_argument("--balance", type=flow.parse_balance,
+    parser.add_argument("-e", "--balance", type=flow.parse_balance,
                         default=flow.BALANCE, metavar="R,G,B",
                         help="as for flow.py (default: "
                              f"{','.join(map(str, flow.BALANCE))})")

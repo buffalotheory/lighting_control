@@ -407,7 +407,7 @@ def parse_args(argv=None):
                f"-a {ADDRESS}. Warning: --blink and --sound may flash quickly.")
     parser.add_argument("color", nargs="?", type=parse_color, metavar="COLOR",
                         help="show this color instead of the presets")
-    parser.add_argument("--preset", type=parse_preset, metavar="NAME",
+    parser.add_argument("-P", "--preset", type=parse_preset, metavar="NAME",
                         help="name or number of the preset to start with "
                              "(default: 1)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
@@ -418,11 +418,12 @@ def parse_args(argv=None):
                              "(default: 0); with presets, this is the starting "
                              "speed and the presets' own speeds are ignored")
     effects = parser.add_mutually_exclusive_group()
-    effects.add_argument("--fade", type=light.parse_speed, metavar="SPEED",
+    effects.add_argument("-f", "--fade", type=light.parse_speed,
+                         metavar="SPEED",
                          help="the light's own color fade, at speed 1-100")
-    effects.add_argument("--blink", action="store_true",
+    effects.add_argument("-k", "--blink", action="store_true",
                          help="blink COLOR (default: all)")
-    parser.add_argument("--sound", nargs="?", choices=SOUND_KINDS,
+    parser.add_argument("-l", "--sound", nargs="?", choices=SOUND_KINDS,
                         const="blink", metavar="KIND",
                         help="react to sound with the light's built-in "
                              "microphone: blink (default), change or own")

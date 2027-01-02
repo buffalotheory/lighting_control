@@ -108,6 +108,16 @@ If both lights share a cable, their channels must not overlap. The TCL Spot uses
 BC-6. Only one script can use the adapter at a time. `lightshow.py` controls both
 lights; every other script sends 0 to the other light.
 
+### Short options
+
+Every option has a one-letter form, listed in each script's table below. Capitals
+matter: `-m` is `--min`, and `-M` is `--mid`. These two do the same:
+
+```
+python lightshow.py --no-test --scene pulse --play song.mp3
+python lightshow.py -n -c pulse -P song.mp3
+```
+
 ## light.py
 
 ```
@@ -135,12 +145,12 @@ python light.py --raw 1=255,3=128,4=255
 |---|---|---|
 | `COLOR` | Color name or hex value (quote the `#`, or leave it out) | |
 | `-b`, `--brightness` | Brightness, 0-100% | 100 |
-| `--strobe` | Flash the color at this speed, 1-100 | off; color is white if not given |
-| `--sound` | Change color to music, using the light's microphone | off |
+| `-s`, `--strobe` | Flash the color at this speed, 1-100 | off; color is white if not given |
+| `-l`, `--sound` | Change color to music, using the light's microphone | off |
 | `-a`, `--address` | Light's DMX start address | 1 |
 | `-p`, `--port` | Serial port | the only `/dev/cu.usbserial-*` (macOS) or `/dev/ttyUSB*` (Linux) found |
 | `-t`, `--time` | Stop after this many seconds | run until Ctrl-C |
-| `--raw` | Set channels directly, levels 0-255 | |
+| `-r`, `--raw` | Set channels directly, levels 0-255 | |
 
 Color names: off, red, green, blue, white, warm, yellow, orange, cyan, magenta,
 purple, pink.
@@ -170,12 +180,12 @@ presets.
 | Option | Meaning | Default |
 |---|---|---|
 | `COLOR` | `red`, `green`, `blue`, a mix such as `red+blue`, `all` or `off` | show the presets |
-| `--preset` | Name or number of the preset to start with | 1 |
+| `-P`, `--preset` | Name or number of the preset to start with | 1 |
 | `-b`, `--brightness` | Brightness, 0-100% | 100 |
 | `-r`, `--rotate` | Turn the beams at this speed, 1-100, or 0 for still | 0, or the presets' own speeds |
-| `--fade` | The light's own color fade at this speed, 1-100 | off |
-| `--blink` | Blink the color (all colors if none is given) | off |
-| `--sound` | React to sound with the light's microphone: `blink`, `change` or `own` | off; `blink` if no kind is given |
+| `-f`, `--fade` | The light's own color fade at this speed, 1-100 | off |
+| `-k`, `--blink` | Blink the color (all colors if none is given) | off |
+| `-l`, `--sound` | React to sound with the light's microphone: `blink`, `change` or `own` | off; `blink` if no kind is given |
 | `-a`, `--address` | Light's DMX start address | 6 |
 | `-p`, `-t` | Port and time, as for `light.py` | |
 
@@ -324,10 +334,10 @@ The default settings have been tried with real music on the light and work well.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--motor` | Slowest and fastest automatic motor speed, 1-100 | 20-95 |
+| `-R`, `--motor` | Slowest and fastest automatic motor speed, 1-100 | 20-95 |
 | `-r`, `--rotate` | Keep the motor at this speed, 0-100, where 0 is still; can't be combined with `--motor` | automatic |
 | `-a`, `--address` | DMX start address | 6 |
-| `-s`, `--bass`, `--mid`, `--high`, `--separation`, `--smooth`, `--min` | As for `analyze.py` | |
+| `-s`, `-B`/`--bass`, `-M`/`--mid`, `-H`/`--high`, `-x`/`--separation`, `-S`/`--smooth`, `-m`/`--min` | As for `analyze.py` | |
 | `-b`, `-d`, `-p`, `-t` | As for `music.py` | |
 
 | Key | Action |
@@ -379,8 +389,9 @@ with color, and the BC-6 adds moving beams. The TCL Spot has to be at address 1 
 the BC-6 at address 6, unless you use the address options.
 
 At the start, the script explains how to set the addresses. It then lights the spot
-red and the BC-6 blue for 4 seconds each, so that you can see whether each responds.
-Any key skips this. If the adapter is missing or can't be used, it says what to do.
+red and the BC-6 blue and white for 4 seconds each, so that you can see whether each
+responds. Any key skips this, and `-n` starts without it. If the adapter is missing
+or can't be used, it says what to do.
 
 **Warning:** the lights can flicker quickly between strong colors, which can trigger
 seizures in people with photosensitive epilepsy. Each color is limited to about three
@@ -431,14 +442,14 @@ In every scene:
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--scene` | Stay in this scene, by name or number | automatic |
-| `--play` | Play these files and follow them, instead of the microphone; see below | |
-| `--delay` | With `--play`: make the lights this many milliseconds later, -1000 to 3000 | 0 |
-| `--no-test` | Start without testing the addresses | |
-| `--spot-address`, `--beam-address` | DMX start address of the TCL Spot and the BC-6 | 1 and 6 |
-| `--min` | Brightness during silence, as a share of `-b` | 10 |
-| `--motor`, `-r` | As for `beamshow.py` | |
-| `-s`, `--bass`, `--mid`, `--high`, `--separation`, `--smooth` | As for `analyze.py` | |
+| `-c`, `--scene` | Stay in this scene, by name or number | automatic |
+| `-P`, `--play` | Play these files and follow them, instead of the microphone; see below | |
+| `-D`, `--delay` | With `--play`: make the lights this many milliseconds later, -1000 to 3000 | 0 |
+| `-n`, `--no-test` | Start without testing the addresses | |
+| `-T`/`--spot-address`, `-C`/`--beam-address` | DMX start address of the TCL Spot and the BC-6 | 1 and 6 |
+| `-m`, `--min` | Brightness during silence, as a share of `-b` | 10 |
+| `-R`/`--motor`, `-r`/`--rotate` | As for `beamshow.py` | |
+| `-s`, `-B`/`--bass`, `-M`/`--mid`, `-H`/`--high`, `-x`/`--separation`, `-S`/`--smooth` | As for `analyze.py` | |
 | `-b`, `-d`, `-p`, `-t` | As for `music.py` | |
 
 Below the same bars as in `analyze.py`, it shows the beat it has found, how loud the
@@ -497,10 +508,10 @@ python music.py --list-devices
 |---|---|---|
 | `COLOR` | Color name or hex value, as for `light.py` | |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | 50 |
-| `--min` | Brightness during silence, 0-100% | 0 |
+| `-m`, `--min` | Brightness during silence, 0-100% | 0 |
 | `-b`, `--brightness` | Brightness at full volume, 0-100% | 100 |
 | `-d`, `--device` | Microphone number or name | system input |
-| `--list-devices` | List audio devices and exit | |
+| `-l`, `--list-devices` | List audio devices and exit | |
 | `-a`, `-p`, `-t` | Address, port and time, as for `light.py` | |
 
 While running, it shows the measured volume and the resulting brightness. If the
@@ -547,12 +558,12 @@ To change or add moods, edit `MOODS` at the top of `flow.py`.
 
 | Option | Meaning | Default without a mood |
 |---|---|---|
-| `--palette` | Palette name or file to flow through | full spectrum |
+| `-P`, `--palette` | Palette name or file to flow through | full spectrum |
 | `-c`, `--cycle` | Seconds for one trip through all the colors | 120 |
-| `--smooth` | How gently brightness follows the sound, in seconds | 0.5 |
+| `-S`, `--smooth` | How gently brightness follows the sound, in seconds | 0.5 |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself |
-| `--min` | Brightness during silence, 0-100% | 30, scaled down with `-b` |
-| `--balance` | Percentages at which red, green and blue look equally bright | 70,45,100 |
+| `-m`, `--min` | Brightness during silence, 0-100% | 30, scaled down with `-b` |
+| `-e`, `--balance` | Percentages at which red, green and blue look equally bright | 70,45,100 |
 | `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
 
 For `--smooth`, try 0.2 for lively pulses, 1 for very soft ones, or 2 for an
@@ -580,10 +591,10 @@ volume setting works. Music with little bass shows fewer beats.
 | Option | Meaning | Default |
 |---|---|---|
 | `PALETTE` | Palette name or file, or `spectrum` | aurora |
-| `--speed` | How fast colors change; 2 is twice as fast, 0.5 half | 1 |
+| `-f`, `--speed` | How fast colors change; 2 is twice as fast, 0.5 half | 1 |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself |
-| `--min` | Brightness during silence, 0-100% | a quarter of `-b` |
-| `--balance` | See Color balance below | 70,45,100 |
+| `-m`, `--min` | Brightness during silence, 0-100% | a quarter of `-b` |
+| `-e`, `--balance` | See Color balance below | 70,45,100 |
 | `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
 
 While running, it shows the volume, the energy, `BEAT` when it hears one, and the
@@ -619,14 +630,14 @@ more often.
 | Option | Meaning | Default |
 |---|---|---|
 | `PRESET` | `ambient`: a slow, calm glow, the same as `--smooth 80 --min 25` | none |
-| `--smooth` | How gently the light changes, 0-100; see below | 20 |
+| `-S`, `--smooth` | How gently the light changes, 0-100; see below | 20 |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | adjusts itself, separately for each range |
-| `--bass`, `--mid`, `--high` | Sensitivity of one range, 0-100; 0 turns it off | 50 |
-| `--separation` | How much the strongest range holds back the others, 0-100; higher gives purer colors, 0 a plain mix | 50 |
-| `--colors` | Colors for bass, mid and high | red,green,blue |
-| `--bass-range`, `--mid-range`, `--high-range` | Frequencies of a range in Hz | as above |
-| `--min` | Brightness during silence, 0-100% | a tenth of `-b` |
-| `--balance` | See Color balance below | 70,45,100 |
+| `-B`/`--bass`, `-M`/`--mid`, `-H`/`--high` | Sensitivity of one range, 0-100; 0 turns it off | 50 |
+| `-x`, `--separation` | How much the strongest range holds back the others, 0-100; higher gives purer colors, 0 a plain mix | 50 |
+| `-c`, `--colors` | Colors for bass, mid and high | red,green,blue |
+| `-i`/`--bass-range`, `-j`/`--mid-range`, `-k`/`--high-range` | Frequencies of a range in Hz | as above |
+| `-m`, `--min` | Brightness during silence, 0-100% | a tenth of `-b` |
+| `-e`, `--balance` | See Color balance below | 70,45,100 |
 | `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
 
 ### Smoothness
@@ -857,15 +868,15 @@ further from the fan.
 | Option | Meaning | Default without a preset |
 |---|---|---|
 | `PRESET` | `quiet-speaking`, `quiet-music`, `psychedelic` or `large-room` | none |
-| `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
-| `--speaking`, `--music`, `--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
-| `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
-| `--intensity` | How strongly the light follows changes and beats, up to 3 | 1 |
-| `--beat` | How strongly brightness pulses to a steady beat, 0-1 | 0 |
-| `--white` | Color during silence, as for `light.py` | warm |
+| `-c`, `--scene` | `auto`, `speaking`, `music` or `quiet` | auto |
+| `-S`/`--speaking`, `-M`/`--music`, `-Q`/`--quiet` | Palette for that scene: a name or file, or `spectrum` | built in |
+| `-v`, `--vivid` | How readily the light takes on color; 3 is much more than 1 | 1 |
+| `-i`, `--intensity` | How strongly the light follows changes and beats, up to 3 | 1 |
+| `-B`, `--beat` | How strongly brightness pulses to a steady beat, 0-1 | 0 |
+| `-w`, `--white` | Color during silence, as for `light.py` | warm |
 | `-s`, `--sensitivity` | 1-100; higher reacts to quieter sound | measured, see Level above |
-| `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
-| `--balance` | See Color balance below | 70,45,100 |
+| `-m`, `--min` | Lowest brightness, 0-100% | 35% of `-b`; darker between beats in music |
+| `-e`, `--balance` | See Color balance below | 70,45,100 |
 | `-b`, `-d`, `-a`, `-p`, `-t` | As for `music.py` | |
 
 While running, it shows the volume and the learned noise, the scene, the tone as a

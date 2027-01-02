@@ -187,7 +187,7 @@ def parse_args(argv=None):
                         default="aurora", metavar="PALETTE",
                         help="palette name (such as aurora, forest, cold or "
                              "warm), palette file, or spectrum (default: aurora)")
-    parser.add_argument("--speed", type=light.parse_seconds, default=1,
+    parser.add_argument("-f", "--speed", type=light.parse_seconds, default=1,
                         metavar="FACTOR",
                         help="how fast colors change; 2 is twice as fast, 0.5 "
                              "half as fast (default: 1)")
@@ -195,13 +195,14 @@ def parse_args(argv=None):
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music)")
-    parser.add_argument("--min", type=light.parse_brightness, metavar="PERCENT",
+    parser.add_argument("-m", "--min", type=light.parse_brightness,
+                        metavar="PERCENT",
                         help="brightness during silence (default: a quarter "
                              "of --brightness)")
     parser.add_argument("-b", "--brightness", type=light.parse_brightness,
                         default=100, metavar="PERCENT",
                         help="brightness at full volume (default: 100)")
-    parser.add_argument("--balance", type=flow.parse_balance,
+    parser.add_argument("-e", "--balance", type=flow.parse_balance,
                         default=flow.BALANCE, metavar="R,G,B",
                         help="as for flow.py (default: "
                              f"{','.join(map(str, flow.BALANCE))})")

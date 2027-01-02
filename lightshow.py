@@ -750,16 +750,19 @@ class AddressCheck:
 
     def __init__(self, args):
         self.steps = [
-            (f"only the TCL Spot should be red   (address {args.spot_address})",
+            ("only the TCL Spot should be red         "
+             f"(address {args.spot_address})",
              (1, 0, 0), (0, 0, 0)),
-            (f"only the BC-6 should be blue      (address {args.beam_address})",
+            ("only the BC-6 should be blue and white  "
+             f"(address {args.beam_address})",
              (0, 0, 0), (0, 0, 1)),
         ]
         self.step = None           # None while there is no check
         self.left = 0.0
 
     def start(self):
-        print("Testing the addresses; any key skips this:")
+        print("Testing the addresses; any key skips this (--no-test always "
+              "does):")
         self.step = -1
         self.left = 0.0
 
@@ -959,44 +962,45 @@ def parse_args(argv=None):
             f"  {number} {name:10} {text}"
             for number, (name, _, text) in enumerate(SCENES, 1))
         + "\n\n" + COMMANDS + "With --play\n" + PLAY_COMMANDS)
-    parser.add_argument("--scene", type=parse_scene, metavar="NAME",
+    parser.add_argument("-c", "--scene", type=parse_scene, metavar="NAME",
                         help="stay in this scene, by name or number (default: "
                              "change automatically)")
-    parser.add_argument("--play", nargs="+", metavar="FILE",
+    parser.add_argument("-P", "--play", nargs="+", metavar="FILE",
                         help="play these music files and follow them, instead "
                              "of the microphone; needs ffmpeg")
-    parser.add_argument("--delay", type=parse_delay, metavar="MS",
+    parser.add_argument("-D", "--delay", type=parse_delay, metavar="MS",
                         help="with --play, make the lights this many "
                              "milliseconds later, such as 200 for Bluetooth "
                              "speakers (default: 0)")
-    parser.add_argument("--no-test", action="store_true",
+    parser.add_argument("-n", "--no-test", action="store_true",
                         help="start without testing the addresses")
     parser.add_argument("-s", "--sensitivity", type=light.parse_speed,
                         metavar="1-100",
                         help="higher reacts to quieter sound (default: adjusts "
                              "itself to the music)")
     for name in analyze.NAMES:
-        parser.add_argument(f"--{name}", type=analyze.parse_channel, default=50,
+        parser.add_argument(f"-{name[0].upper()}", f"--{name}",
+                            type=analyze.parse_channel, default=50,
                             metavar="0-100",
                             help=f"sensitivity of the {name} range; 50 is "
                                  "normal, 0 is off (default: 50)")
-    parser.add_argument("--separation", type=light.parse_brightness,
+    parser.add_argument("-x", "--separation", type=light.parse_brightness,
                         default=analyze.DEFAULTS["separation"], metavar="0-100",
                         help="how much the strongest range dims the others "
                              "(default: %(default)s)")
-    parser.add_argument("--smooth", type=light.parse_brightness,
+    parser.add_argument("-S", "--smooth", type=light.parse_brightness,
                         default=analyze.DEFAULTS["smooth"], metavar="0-100",
                         help="how gently the colors change; 0 is the most "
                              "responsive (default: %(default)s)")
     motor = parser.add_mutually_exclusive_group()
-    motor.add_argument("--motor", type=beamshow.parse_speeds,
+    motor.add_argument("-R", "--motor", type=beamshow.parse_speeds,
                        default=beamshow.MOTOR_RANGE, metavar="SLOWEST-FASTEST",
                        help="range of the automatic motor speed (default: "
                             f"{'-'.join(map(str, beamshow.MOTOR_RANGE))})")
     motor.add_argument("-r", "--rotate", type=beam.parse_rotation,
                        metavar="SPEED",
                        help="keep the motor at speed 1-100, or 0 for still")
-    parser.add_argument("--min", type=light.parse_brightness, default=10,
+    parser.add_argument("-m", "--min", type=light.parse_brightness, default=10,
                         metavar="PERCENT",
                         help="brightness during silence, as a share of "
                              "--brightness (default: 10)")
@@ -1005,9 +1009,11 @@ def parse_args(argv=None):
                         help="brightness at full volume (default: 100)")
     parser.add_argument("-d", "--device", type=music.parse_device,
                         help="microphone number or name (default: system input)")
-    for name, address in (("spot", SPOT_ADDRESS), ("beam", BEAM_ADDRESS)):
-        parser.add_argument(f"--{name}-address", type=light.parse_address,
-                            default=address, metavar="ADDRESS",
+    for letter, name, address in (("T", "spot", SPOT_ADDRESS),
+                                  ("C", "beam", BEAM_ADDRESS)):
+        parser.add_argument(f"-{letter}", f"--{name}-address",
+                            type=light.parse_address, default=address,
+                            metavar="ADDRESS",
                             help="DMX start address of the "
                                  + ("TCL Spot" if name == "spot" else "BC-6")
                                  + " (default: %(default)s)")
